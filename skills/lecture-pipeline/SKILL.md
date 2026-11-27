@@ -38,13 +38,17 @@ flowchart TD
 
     subgraph P4["阶段四：多端衍生分发、PDF/PPTX 转换与学习通题库交付"]
         S12["Step 12: 从理论课与实验课 master.md 导出 3 个衍生版本<br/>(generate_materials.py -> slides / teacher / handout)"]
-        S13["Step 13: 转换全部衍生版本与实验指导书为 PDF 及可编辑 PPTX<br/>(Marp CLI + marp_to_editable_pptx.py)"]
+        S13["Step 13: 转换全部衍生版本与实验指导书为 PDF 及可编辑 PPTX<br/>(Marp CLI --html + marp_layout_optimizer.py 零溢出门禁)"]
         S14["Step 14: 编写可导入学习通平台的周度练习题<br/>(第X周_练习题_可导入学习通平台.md)"]
-        S15["Step 15: 全周交付物完整性与 UTF-8 编码闭环终检"]
+        S15["Step 15: 全周交付物完整性、五层零违例与 UTF-8 闭环终检"]
         S12 --> S13 --> S14 --> S15
     end
 
-    P1 --> P2 --> P3 --> P4
+    subgraph P5["阶段五（可选发布闭环）：线上剧场编译部署、教学日历同步与 Git 推送"]
+        S16["Step 16: 线上剧场增量编译与音频同步 + 教学日历更新 + 子/主仓库精准推送<br/>(build_course.py + rsync + sync_syllabus.py + surgical git push)"]
+    end
+
+    P1 --> P2 --> P3 --> P4 --> P5
 ```
 
 ---
@@ -108,13 +112,19 @@ flowchart TD
 #### Step 06：基于 `ssot.md` 编写 `master.md`（已有 `master.md` 时进行改进）
 * **输入**：`<讲次名称>.ssot.md`（及已有的 `<讲次名称>.master.md`）。
 * **核心动作**：
-  1. **【前置强制：生成隐喻排期去重表（Metaphor Plan Manifest）】**：严格限制“学骑自行车”等高频类比在全讲出现不超过 1 次；跨页再次涉及控制或试错概念时，必须改用“钢琴调音”、“驾驶导航”等非重复隐喻或显式承接前文；
+  1. **【前置强制：课时页数预算与隐喻排期去重表（Metaphor Plan Manifest）】**：
+     - **页数基准**：40 分钟理论课幻灯片严格控制在 **20～22 页（含封面）**；**绝对禁止将 `ssot.md` 末尾标明“选读 / 附录”的课后延伸内容搬入 `master.md` 课堂幻灯片**；
+     - **隐喻去重**：严格限制“学骑自行车”等高频类比在全讲出现不超过 1 次；跨页再次涉及控制或试错概念时，必须改用“钢琴调音”、“驾驶导航”等非重复隐喻或显式承接前文；
   2. **建构主义打磨与五维内容装配**：
-     - 调用 `lecture-n04-strategy-review` 与 `lecture-n05-slides-writer` 编写或改进幻灯片可视区正文与代码块（同步将 `ssot.md` 中新增的精华历史典故与 SVG 图表反哺融入 `master.md`）；
-     - 调用 `lecture-n07-script-writer` 撰写 `<!-- - **类型**: 逐字稿 -->`（单人口语讲稿）及 `<!-- - **类型**: 教学设计 -->`（含教学时间、教学目标、课堂启发设问）；
+     - 调用 `lecture-n04-strategy-review` 与 `lecture-n05-slides-writer` 编写或改进幻灯片可视区正文与代码块（同步将 `ssot.md` 中新增的精华历史典故反哺融入 `master.md`；**【严禁嵌入教材高信息密度插图】** 绝对禁止将 `ssot.md` 中的 `image/ssot/*.svg` 等高文字密度教材插图直接放入 `master.md` 幻灯片，幻灯片必须改用原生大字对比卡片、步骤卡片、代码对照或零文字情境隐喻插画；**【双栏窄卡禁放多列表格】** `.columns` 半宽分栏卡片内严禁放置 3 列及以上 Markdown 表格，一律改用结构化要点列表）；
+     - 调用 `lecture-n07-script-writer` 撰写 `<!-- - **类型**: 逐字稿 -->`（单人口语讲稿，**严禁在逐字稿内写入 `*(2 分钟)*` 等计时标记**，以免污染线上剧场 TTS 语音合成）及 `<!-- - **类型**: 教学设计 -->`（含 `### **教学时间**：X 分钟`、教学目标、课堂启发设问）；
      - 调用 `lecture-n07b-podcast-dialogue`（按需）撰写 `<!-- - **类型**: 对白 -->`（双人播客剧场对白）；
      - 调用 `lecture-n08-deep-dive` 撰写 `<!-- - **类型**: 解释 -->`（学生自学导读与难点深潜）；
-     - 调用 `lecture-n09-layout` 与 `lecture-n10-vision` 完成 Marp 响应式网格卡片布局与配图注入；
+     - 调用 `lecture-n09-layout` 与 `lecture-n10-vision` 完成 Marp 响应式网格卡片布局与配图注入，并立即执行 16:9 全节点真实渲染防溢出门禁：
+       ```bash
+       python3 publishing/scripts/marp_layout_optimizer.py audit "<讲次名称>.master.md"
+       ```
+       确保返回 `0` 溢出且无窄栏表格挤压；
   3. **【安全红线】**：修改已有 `master.md` 时，必须以 `---` 为边界、**严格以“单张 Slide”为最小原子操作单元**（或通过独立 Python 脚本在内存中完成 UTF-8 闭环校验后整文件原子写入），严禁跨越多页执行大段模糊替换。
 * **调用子技能**：`lecture-n04-strategy-review`、`lecture-n05-slides-writer`、`lecture-n07-script-writer`、`lecture-n07b-podcast-dialogue`、`lecture-n08-deep-dive`、`lecture-n09-layout`、`lecture-n10-vision`。
 * **产出文件**：`<讲次名称>.master.md`。
@@ -135,18 +145,21 @@ flowchart TD
      - **清零 `对白` 层的迎合赞叹与戏剧化口癖**：全面扫描并清除 `对白` 注释块中的情绪化拟声词（“哈哈”、“哇”、“天哪”、“哎呀”）、吹捧赞叹词（“太扎心了”、“太形象了”、“太透彻了”、“太真实了”、“太巧妙了”、“一针见血”、“醍醐灌顶”、“豁然开朗”）及套路化评判词（“完全正确”、“非常准确”、“一点不错”、“问到点子上了”、“满分通关”），并将单页对白中的感叹号 `！` 严格控制在 $0\sim 1$ 个以内；
      - **清零 `教学设计` 层的自夸式修辞**：清除“极具课堂互动效果”、“极具视觉冲击力”、“巧妙呼应”、“完美闭环”等主观自夸表述；
      - **清除底层文件名与工程改稿备注**：严禁在正文或 `教学设计`/`解释` 注释块中直接写出读者不可见的底层图片文件名（如 `fig15_4_...svg`、`177463...png`）、CSS 类名（如 `.prompt-card`）或内部改稿说明（如“保留原讲义第X页”、“注释舱”），必须统一改写为“结合本页右侧的渐进式重构流程图”、“参见上方结构化提示词卡片”等面向读者的自然指向表达；
-     - 运行课程术语精炼脚本（自动清理“翻车”、“底层物理机理”滥用及非路径名的“实操 → 实验”规范化）：
+     - 运行五层净化审查脚本与课程术语精炼脚本（自动拦截黑名单词、`*(2 分钟)*` 逐字稿计时残留、`受控服务端` 等翻译腔、“翻车”及“底层物理机理”滥用）：
        ```bash
+       python3 ~/.gemini/config/skills/lecture-n06-content-purifier/scripts/purify_master_5layers.py "<讲次名称>.master.md"
        # 若当前课程提供专属术语精炼脚本则同步执行（如 courses/human-ai-collaboration/scripts/refine_course_terms.py）
        python3 <课程目录>/scripts/refine_course_terms.py
        ```
-  2. **第二通道（Node 11 六轮结构与排版 QA）**：
-     调用 `lecture-n11-final-master` 核查：
+     - **强制逐页五层人工语义通读（严禁仅跑完脚本即收工）**：从第 1 页到最后一页逐页通读五层内容，重点消除跨页重复的 `Hawk老师，… / 也就是说… / 对，Alice。` 机械对白模板、相邻页重复故障故事、`- **具体机制与案例分析**：` 千篇一律小标题、排版调整后的图文方位指代失配，以及教材章号与教学周次混用；
+  2. **第二通道（Node 11 六轮结构与 16:9 视口零溢出 QA）**：
+     调用 `lecture-n11-final-master` 与 `marp_layout_optimizer.py` 核查：
      - 清除首尾任何大模型交互残留话术；
      - 核实所有 `<div class="columns">`、`<div class="tip">` 等 HTML 容器配对闭合；
      - 核实所有 `<!--` 与 `-->` 注释块完整闭合（无悬空未闭合注释）；
-     - 确保 `逐字稿` 与 `解释` 注释块内满足 **句末换行**、**列表与段落间空行分隔** 及 **统一 2 空格缩进**。
-* **调用子技能**：`lecture-n06-content-purifier`、`lecture-n11-final-master`、`refine_course_terms.py`。
+     - 确保 `逐字稿` 与 `解释` 注释块内满足 **句末换行**、**列表与段落间空行分隔** 及 **统一 2 空格缩进**；
+     - 复跑 `python3 publishing/scripts/marp_layout_optimizer.py audit "<讲次名称>.master.md"` 确认净化改写后全篇零溢出。
+* **调用子技能**：`lecture-n06-content-purifier`、`lecture-n11-final-master`、`refine_course_terms.py`、`marp_layout_optimizer.py`。
 
 ---
 
@@ -155,9 +168,9 @@ flowchart TD
 #### Step 09：根据教学大纲设计实验课内容，编写并净化实验课 `master.md`
 * **输入**：教学大纲、本周两讲理论课 `ssot.md` / `master.md`。
 * **核心动作**：
-  1. 围绕本周核心能力目标，设计 3～4 个层层递进的实验关卡（含黄金提示词框架演练、主动排障或重构挑战、验收打勾清单）；
-  2. 编写实验课主源文档 `第X周_实践_<实验主题>.master.md`（包含幻灯片可视区、`逐字稿`、`教学设计`、`解释` 注释块）；
-  3. **同步执行 Step 08 的全维净化**：依次清理实验课 `master.md` 的**可视区正文**与**全部注释块**中的浮夸用词和 AI 味（`lecture-n06-content-purifier` + `refine_course_terms.py`），并完成 `lecture-n11-final-master` 六轮格式闭合校验。
+  1. **课时页数基准与关卡规划**：80 分钟（2 学时）实验课幻灯片严格控制在 **15 页左右（含封面）**；围绕本周核心能力目标，设计 3～4 个层层递进的实验关卡（含黄金提示词框架演练、主动排障或重构挑战、验收打勾清单）；双栏窄卡内严禁放置 3 列及以上 Markdown 表格（统一使用对称编号列表）；
+  2. 编写实验课主源文档 `第X周_实践_<实验主题>.master.md`（包含幻灯片可视区、`逐字稿`、`对白`、`解释`、`教学设计` 注释块）；
+  3. **同步执行 Step 08 的全维净化与防溢出门禁**：依次清理实验课 `master.md` 的**可视区正文**与**全部注释块**中的浮夸用词和 AI 味（`purify_master_5layers.py` 零违例 + 逐页人工语义通读），完成 `lecture-n11-final-master` 六轮格式闭合校验，并通过 `python3 publishing/scripts/marp_layout_optimizer.py audit "第X周_实践_<实验主题>.master.md"` 16:9 零溢出校验。
 * **调用子技能**：`lecture-n02-strategy`、`lecture-n05-slides-writer`、`lecture-n06-content-purifier`、`lecture-n07-script-writer`、`lecture-n08-deep-dive`、`lecture-n09-layout`、`lecture-n11-final-master`。
 * **产出文件**：`第X周_实践_<实验主题>.master.md`。
 
@@ -225,11 +238,44 @@ flowchart TD
   编写严格遵循超星学习通题库批量导入语法规范的 `第X周_练习题_可导入学习通平台.md`，涵盖单选题、多选题、判断题与填空题，每道题目配备标准答案与详尽的工程机理/易错点解析，且题干与解析同样遵循 V11 语态净化标准。
 * **产出文件**：`第X周_练习题_可导入学习通平台.md`。
 
-#### Step 15：全周交付物完整性与 UTF-8 编码闭环终检
+#### Step 15：全周交付物完整性、五层零违例、零溢出与 UTF-8 编码闭环终检
 * **输入**：当周目录下的全部文档、代码与编译产物。
 * **核心动作**：
-  1. 执行全文件 UTF-8 编码无损闭环校验（`raw.decode('utf-8').encode('utf-8') == raw`），确保无任何半截汉字悬空字节；
-  2. 对照下方【全周标准交付物验收清单】逐项核对文件存在性与非空字节大小。
+  1. 对本周全部 3 份 `*.master.md` 复跑 `purify_master_5layers.py`（确认五层 `0 项违例`）与 `publishing/scripts/marp_layout_optimizer.py audit`（确认全篇 `0 溢出`）；
+  2. 执行全文件 UTF-8 编码无损闭环校验（`raw.decode('utf-8').encode('utf-8') == raw`），确保无任何半截汉字悬空字节；
+  3. 对照下方【全周标准交付物验收清单】逐项核对文件存在性与非空字节大小。
+
+---
+
+### 阶段五（可选线上发布闭环）：线上剧场编译部署、教学日历同步与 Git 精准推送
+
+当用户要求同步更新线上智慧课堂剧场、教学日历或推送 Git 仓库时，按以下标准动作一次性闭环执行：
+
+#### Step 16：线上剧场增量编译、音频同步、教学日历更新与 Git 精准推送
+* **核心红线**：**绝对禁止删除 `interactive-theater/.cache/` 目录**（保留高价值 TTS 语音对齐缓存，仅对变更文本增量合成新音频）。
+* **标准执行序列**：
+  1. **增量重编译本周剧场章节（`lite / pro / max` 三档难度 + 变更台词增量 TTS）**：
+     ```bash
+     cd interactive-theater && \
+     FORCE_BUILD=1 SKIP_HTML_REWRITE=1 COMPILE_CHAPTERS="chXX,chYY,chYY_lab" \
+       uv run python scripts/build_course.py ../courses/<课程名> --force --difficulty all
+     ```
+     编译后将各章 `*_theater_pro.html` 同步复制为默认入口 `*_theater.html`。
+  2. **同步剧场 HTML、课程总表与新增 TTS 音频至远端服务器**：
+     ```bash
+     DIST="courses/<课程名>/dist"
+     REMOTE="root@syb.ncu.edu.cn:/home/git/syb-web/dist/smart-class/<课程名>"
+     rsync -avz "$DIST"/chXX_theater*.html "$DIST"/chYY_theater*.html "$DIST"/chYY_lab_theater*.html \
+       "$DIST"/index.html "$DIST"/course_manifest.json "$REMOTE"/
+     rsync -avz --ignore-existing "$DIST"/assets/audio/ "$REMOTE"/assets/audio/
+     ```
+  3. **同步更新线上教学日历并只读复检 `待更新: 0`**：
+     ```bash
+     uv run --with httpx python courses/<课程名>/scripts/sync_syllabus.py --weeks <周次> --apply --no-browser
+     uv run --with httpx python courses/<课程名>/scripts/sync_syllabus.py --weeks <周次>
+     ```
+  4. **子仓库与主仓库外科手术式精准提交推送（严禁盲目 `git add .`）**：
+     仅显式 `git add` 本周目录下的交付文件与课程子模块指针，严禁误提交工作区中其他周次的未完结草稿，依次 `git commit && git push` 课程子仓库与平台主仓库。
 
 ---
 

@@ -100,6 +100,11 @@ GLOBAL_BLACKLIST_REPLACEMENTS: List[Tuple[str, str, str]] = [
     ("代码翻车", "代码失效", "非正式口语"),
     ("翻车现场", "失控现场", "非正式口语"),
     ("翻车陷阱", "失效陷阱", "非正式口语"),
+    ("受控服务端", "后端服务器", "机械直译 Controlled Server"),
+    ("受控后端", "后端服务器", "机械直译 Controlled Backend"),
+    ("受控服务器", "后端服务器", "机械直译 Controlled Server"),
+    ("重启失忆", "重启后数据清空", "拟人化夸张修辞"),
+    ("具体机制与案例分析", "核心机制与实例说明", "AI 模板化小标题"),
 ]
 
 # 仅扫描告警（需结合语境人工/LLM改写，不盲目机械替换的敏感词）
@@ -122,6 +127,8 @@ AUDIT_ONLY_KEYWORDS: List[Tuple[str, str]] = [
     (r"混淆变量|混杂变量|阻断混杂|假说操作化|概念操作化|体检去噪|数据体检|诊断探针|链式算子|算子审计|算子统御|局部打样|多维分层交叉|双零静默|静默号|静默账号|静默逻辑偏差|实证洞察|Schema\s*契约|字段契约|输出契约|异构障碍|冲突治理|持久化落盘", "AI 生造复合词/概念包装：建议改为平实课堂口语（如干扰因素、控制变量、落到具体字段、初步检查、看前5行、零互动账号、分析发现、字段说明、格式差异）"),
     (r"非随机缺失|区间删失|规约注入|全链路", "超纲统计学/大厂汇报腔：建议改为平实教学表述（如区间名次折算、区间名次、准备规则文件、全流程/完整流程）"),
     (r"聚合遮蔽|遮蔽效应|空间密度场|闭环互证|归因审计|多元巡检矩阵|穿透聚合|认知升维|代码体系收束|能力收束|共因混杂|静默逻辑|静默编码", "AI 生造复合词/汇报腔：建议改为「总数掩盖内部差异 / 空间热力图 / 互相印证 / 区分相关与因果 / 多变量关联图表 / 拆开看结构 / 图形直观呈现 / 本章代码小结 / 共同影响因素 / 不报错却画错的隐蔽错误」"),
+    (r"底层机理|靶向预热|认知地图|方法论收束|出口数据守门员|自证清白|直奔病灶|三行铁证|祈祷整页|素颜网页|一换输入就会露馅|自动测试兜底|四道卡口|多接口编排|协同闭环", "AI 汇报腔/夸张修辞：建议改为平实直白的讲台口语（如工作原理、课前热身、整体脉络、返回数据校验、缩小排查范围、按步骤核查）"),
+    (r"教材\s*`?\d+\.\d+(?:\.\d+)?`?\s*节", "跨文档章节号泄露：请勿在幻灯片或注释舱中直接引用教材小节号"),
 ]
 
 # Pass 3 对白层专属禁用词与句首清理正则
@@ -411,12 +418,38 @@ def process_pass1_body(slide: ParsedSlide, do_fix: bool) -> List[Issue]:
                 )
             )
 
+        # 4. 严禁将教材课后选读/附录搬入课堂幻灯片标题
+        for m in re.finditer(r"^#{1,3}\s+.*(?:选读|课后附录|附录选读).*$", scan_text, re.MULTILINE):
+            issues.append(
+                Issue(
+                    slide_idx=slide.slide_idx,
+                    layer="body",
+                    rule="严禁教材选读附录进幻灯片",
+                    detail=f"课堂幻灯片标题含课后选读/附录内容：「{m.group(0).strip()}」，应仅留在 ssot.md 纸质教材中",
+                    snippet=m.group(0).strip(),
+                )
+            )
+
         if do_fix:
             seg.raw_text = new_text
 
-    # 检查整张 Slide 的 <div> 与 </div> 标签配对闭合
+    # 检查整张 Slide 是否违规嵌入纸质教材高信息密度插图 (image/ssot/*.svg)
     full_body = "".join(s.raw_text for s in slide.get_layer_segments("body"))
     body_no_code = re.sub(r"```.*?```|`[^`\n]+`", "", full_body, flags=re.DOTALL)
+    for m_img in re.finditer(r"!\[[^\]]*\]\(([^)]+)\)", body_no_code):
+        img_src = m_img.group(1).strip()
+        if "image/ssot/" in img_src or re.search(r"(?:^|/)ssot/fig\d+", img_src):
+            issues.append(
+                Issue(
+                    slide_idx=slide.slide_idx,
+                    layer="body",
+                    rule="严禁嵌入教材高信息密度插图",
+                    detail=f"幻灯片可视区引用了纸质教材高密度图「{img_src}」，必须移除并改用原生大字卡片/步骤组件或零文字情境插画",
+                    snippet=img_src,
+                )
+            )
+
+    # 检查整张 Slide 的 <div> 与 </div> 标签配对闭合
     open_divs = len(re.findall(r"<div\b[^>]*>", body_no_code))
     close_divs = len(re.findall(r"</div\s*>", body_no_code))
     if open_divs != close_divs:
@@ -485,7 +518,34 @@ def process_pass2_script(slide: ParsedSlide, do_fix: bool) -> List[Issue]:
                 )
             )
 
-        # 4. 检查逐字稿句末独立换行与 2 空格缩进 (对齐 Node 11)
+        # 4. 检查逐字稿计时括号残留（如 *(2 分钟)*，会直接污染线上剧场 TTS 语音朗读）
+        timing_matches = list(
+            re.finditer(r"\*\s*[（(]\s*\d+(?:\s*[-~～]\s*\d+)?\s*分钟\s*[)）]\s*\*", new_text)
+        )
+        for m in timing_matches:
+            issues.append(
+                Issue(
+                    slide_idx=slide.slide_idx,
+                    layer="script",
+                    rule="逐字稿计时标记残留(防TTS污染)",
+                    detail=f"逐字稿内严禁写入计时标记「{m.group(0)}」（讲授时长仅写在教学设计注释块中）",
+                    snippet=m.group(0),
+                )
+            )
+        if timing_matches and do_fix:
+            new_text = re.sub(
+                r"^[ \t]*\*\s*[（(]\s*\d+(?:\s*[-~～]\s*\d+)?\s*分钟\s*[)）]\s*\*[ \t]*\n?",
+                "",
+                new_text,
+                flags=re.MULTILINE,
+            )
+            new_text = re.sub(
+                r"\*\s*[（(]\s*\d+(?:\s*[-~～]\s*\d+)?\s*分钟\s*[)）]\s*\*[ \t]*",
+                "",
+                new_text,
+            )
+
+        # 5. 检查逐字稿句末独立换行与 2 空格缩进 (对齐 Node 11)
         inline_sent_matches = list(re.finditer(r"([。！？])(?![”’）\)\n\s])", new_text))
         if inline_sent_matches:
             issues.append(
@@ -783,6 +843,47 @@ def check_cross_slide_numbered_headings(
     return issues
 
 
+def check_cross_slide_dialogue_loops(
+    parsed_slides: Dict[int, ParsedSlide],
+) -> List[Issue]:
+    """检查全讲对白层是否存在跨页高度同质化的复述/评判起手模板"""
+    issues: List[Issue] = []
+    rephrase_slides: List[int] = []
+    affirm_slides: List[int] = []
+
+    for k in sorted(parsed_slides.keys()):
+        slide_obj = parsed_slides[k]
+        dlg_raw = "".join(s.raw_text for s in slide_obj.get_layer_segments("dialogue"))
+        if not dlg_raw:
+            continue
+        if "也就是说" in dlg_raw:
+            rephrase_slides.append(slide_obj.slide_idx)
+        if re.search(r"(?:】|Host\s*A\s*[:：])\s*(?:对|没错|是的)[，,]\s*Alice", dlg_raw):
+            affirm_slides.append(slide_obj.slide_idx)
+
+    if len(rephrase_slides) >= 6:
+        issues.append(
+            Issue(
+                slide_idx=rephrase_slides[-1],
+                layer="dialogue",
+                rule="跨页对白复述模板同质化",
+                detail=f"全讲对白中「也就是说」出现在 {len(rephrase_slides)} 页（Slides {rephrase_slides}），请变换提问切入方式避免机械复述",
+                snippet="也就是说",
+            )
+        )
+    if len(affirm_slides) >= 6:
+        issues.append(
+            Issue(
+                slide_idx=affirm_slides[-1],
+                layer="dialogue",
+                rule="跨页对白应答起手同质化",
+                detail=f"全讲对白中教师以「对/没错/是的，Alice」起手达 {len(affirm_slides)} 页（Slides {affirm_slides}），请直接用具体机制或现象接话",
+                snippet="对，Alice",
+            )
+        )
+    return issues
+
+
 def process_master_file(
     file_path: str, target_pass: str = "all", do_fix: bool = False
 ) -> Tuple[List[Issue], bool]:
@@ -818,6 +919,8 @@ def process_master_file(
             all_issues.extend(layer_issues)
         if layer_name == "body":
             all_issues.extend(check_cross_slide_numbered_headings(parsed_slides))
+        elif layer_name == "dialogue":
+            all_issues.extend(check_cross_slide_dialogue_loops(parsed_slides))
 
     modified = False
     if do_fix:
