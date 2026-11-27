@@ -261,13 +261,17 @@ flowchart TD
        uv run python scripts/build_course.py ../courses/<课程名> --force --difficulty all
      ```
      编译后将各章 `*_theater_pro.html` 同步复制为默认入口 `*_theater.html`。
-  2. **同步剧场 HTML、课程总表与新增 TTS 音频至远端服务器**：
+  2. **同步剧场 HTML、课程总表与新增 TTS 音频至远端服务器（自适应校园网直连与本地 `20888` 隧道）**：
      ```bash
      DIST="publishing/dist/<课程名>"
      REMOTE="root@syb.ncu.edu.cn:/home/git/syb-web/dist/smart-class/<课程名>"
-     rsync -avz "$DIST"/chXX_theater*.html "$DIST"/chYY_theater*.html "$DIST"/chYY_lab_theater*.html \
+     RSYNC_E="ssh -p 22"
+     if nc -z 127.0.0.1 20888 2>/dev/null; then
+       RSYNC_E='ssh -p 22 -o "ProxyCommand=nc -X 5 -x 127.0.0.1:20888 %h %p"'
+     fi
+     rsync -avz -e "$RSYNC_E" "$DIST"/chXX_theater*.html "$DIST"/chYY_theater*.html "$DIST"/chYY_lab_theater*.html \
        "$DIST"/index.html "$DIST"/course_manifest.json "$REMOTE"/
-     rsync -avz --ignore-existing "$DIST"/assets/audio/ "$REMOTE"/assets/audio/
+     rsync -avz --ignore-existing -e "$RSYNC_E" "$DIST"/assets/audio/ "$REMOTE"/assets/audio/
      ```
   3. **同步更新线上教学日历并只读复检 `待更新: 0`**：
      ```bash
