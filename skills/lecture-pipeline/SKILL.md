@@ -252,18 +252,18 @@ flowchart TD
 当用户要求同步更新线上智慧课堂剧场、教学日历或推送 Git 仓库时，按以下标准动作一次性闭环执行：
 
 #### Step 16：线上剧场增量编译、音频同步、教学日历更新与 Git 精准推送
-* **核心红线**：**绝对禁止删除 `interactive-theater/.cache/` 目录**（保留高价值 TTS 语音对齐缓存，仅对变更文本增量合成新音频）。
+* **核心红线**：**绝对禁止删除 `.cache/` 目录**（保留高价值 TTS 语音对齐缓存，仅对变更文本增量合成新音频）。
 * **标准执行序列**：
   1. **增量重编译本周剧场章节（`lite / pro / max` 三档难度 + 变更台词增量 TTS）**：
      ```bash
-     cd interactive-theater && \
+     cd publishing && \
      FORCE_BUILD=1 SKIP_HTML_REWRITE=1 COMPILE_CHAPTERS="chXX,chYY,chYY_lab" \
        uv run python scripts/build_course.py ../courses/<课程名> --force --difficulty all
      ```
      编译后将各章 `*_theater_pro.html` 同步复制为默认入口 `*_theater.html`。
   2. **同步剧场 HTML、课程总表与新增 TTS 音频至远端服务器**：
      ```bash
-     DIST="courses/<课程名>/dist"
+     DIST="publishing/dist/<课程名>"
      REMOTE="root@syb.ncu.edu.cn:/home/git/syb-web/dist/smart-class/<课程名>"
      rsync -avz "$DIST"/chXX_theater*.html "$DIST"/chYY_theater*.html "$DIST"/chYY_lab_theater*.html \
        "$DIST"/index.html "$DIST"/course_manifest.json "$REMOTE"/
