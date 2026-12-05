@@ -38,7 +38,7 @@ export function resolveLegend(config, catalog, presentKinds) {
   const present = presentKinds instanceof Set ? presentKinds : new Set(presentKinds || []);
   const overrides = config?.entries || {};
 
-  const entries = catalog.flatMap((catalogEntry) => {
+  return catalog.flatMap((catalogEntry) => {
     const override = overrides[catalogEntry.kind] || {};
     const selectedByMode = mode === 'all' || present.has(catalogEntry.kind);
     const visible = override.visible === true || (selectedByMode && override.visible !== false);
@@ -50,10 +50,12 @@ export function resolveLegend(config, catalog, presentKinds) {
       interactive: catalogEntry.interactive !== false && present.has(catalogEntry.kind),
     }];
   });
-  if (config?.title) {
-    entries.title = config.title;
-  }
-  return entries;
+}
+
+// Labels render slightly larger than the layout font size; measure the
+// rendered size so a long label cannot run into the next entry.
+function renderedLegendFontSize(fontSize) {
+  return fontSize < 8 ? fontSize + 0.5 : fontSize + 2;
 }
 
 function measuredEntryWidth(entry, fontSize, swatchGap) {
@@ -61,8 +63,9 @@ function measuredEntryWidth(entry, fontSize, swatchGap) {
   return Math.ceil(
     swatchWidth
     + swatchGap
-    + textUnits(entry.label) * fontSize * TEXT_ADVANCE_EM
-    + (entry.interactive ? INTERACTIVE_BADGE_ALLOWANCE : 0),
+    + textUnits(entry.label) * renderedLegendFontSize(fontSize) * TEXT_ADVANCE_EM
+    + (entry.interactive ? INTERACTIVE_BADGE_ALLOWANCE : 0)
+    + (entry.trailingWidth ?? 0),
   );
 }
 
@@ -100,7 +103,7 @@ export function legendFootprint(entries, {
     measured,
     rows,
     rowCount: rows.length,
-    minWidth: Math.max(...measured.map((entry) => entry.width)),
+    minWidth: measured.reduce((width, entry) => Math.max(width, entry.width), 0),
     extraHeight: (rows.length - 1) * lineGap,
   };
 }
@@ -117,8 +120,6 @@ export function measureLegend(entries, {
   obstacles = [],
   unfit = 'error',
   diagramType = 'diagram',
-  title,
-  locale,
 } = {}) {
   if (!entries.length) return { entries: [], rowCount: 0, titleY: null };
   const footprint = legendFootprint(entries, { width, fontSize, itemGap, lineGap, swatchGap });
@@ -161,10 +162,8 @@ export function measureLegend(entries, {
     }
   });
 
-  const titleText = title || entries.title || translateMessage(locale, 'legend.title');
-  const titleWidth = Math.max(48, Math.ceil(textUnits(titleText) * 12 * TEXT_ADVANCE_EM));
   const legendRects = [
-    { kind: 'title', x, y: legendTopY, width: titleWidth, height: 14 },
+    { kind: 'title', x, y: legendTopY, width: 48, height: 14 },
     ...positioned.map((entry) => ({
       kind: entry.kind,
       x: entry.x,
@@ -195,23 +194,23 @@ export function measureLegend(entries, {
     entries: positioned,
     rowCount: footprint.rowCount,
     titleY,
-    titleWidth,
     fontSize,
   };
 }
 
-export function renderLegend({ entries, layout, renderSwatch, locale, title }) {
+// `labelClass`/`labelWeight` let a renderer state that its legend labels are
+// the same ink and weight as the value they describe; both default to the
+// shared presentation, so callers that pass nothing keep their exact bytes.
+export function renderLegend({ entries, layout, renderSwatch, locale, labelClass = 't-muted', labelWeight = 500 }) {
   if (!entries.length) return '';
-  const effectiveTitle = title || layout?.title || entries.title;
-  const measured = measureLegend(entries, { ...layout, title: effectiveTitle, locale });
+  const measured = measureLegend(entries, layout);
   if (!measured) return '';
   const hasInteractiveEntries = measured.entries.some((entry) => entry.interactive);
-  const renderedFontSize = measured.fontSize < 8 ? measured.fontSize + 0.5 : measured.fontSize + 2;
+  const renderedFontSize = renderedLegendFontSize(measured.fontSize);
   const rootAttributes = hasInteractiveEntries ? ' data-legend="" data-legend-bridge=""' : ' data-legend=""';
-  const resolvedTitle = effectiveTitle || translateMessage(locale, 'legend.title');
   const parts = [
     `        <g${rootAttributes}>`,
-    `          <text x="${layout.x}" y="${measured.titleY}" class="t-primary" font-size="12" font-weight="650">${esc(resolvedTitle)}</text>`,
+    `          <text x="${layout.x}" y="${measured.titleY}" class="t-primary" font-size="12" font-weight="650">${esc(translateMessage(locale, 'legend.title'))}</text>`,
   ];
 
   for (const entry of measured.entries) {
@@ -220,7 +219,7 @@ export function renderLegend({ entries, layout, renderSwatch, locale, title }) {
       : '';
     parts.push(`          <g data-legend-semantic-kind="${esc(entry.kind)}"${interactive} data-legend-x="${entry.x}" data-legend-baseline="${entry.baseline}" data-legend-width="${entry.width}">`);
     parts.push(`            ${renderSwatch(entry)}`);
-    parts.push(`            <text x="${entry.x + (entry.swatchWidth ?? 14) + (entry.swatchGap ?? DEFAULT_SWATCH_GAP)}" y="${entry.baseline}" class="t-muted" font-size="${renderedFontSize}" font-weight="500">${esc(entry.label)}</text>`);
+    parts.push(`            <text x="${entry.x + (entry.swatchWidth ?? 14) + (entry.swatchGap ?? DEFAULT_SWATCH_GAP)}" y="${entry.baseline}" class="${labelClass}" font-size="${renderedFontSize}" font-weight="${labelWeight}">${esc(entry.label)}</text>`);
     parts.push('          </g>');
   }
   parts.push('        </g>');

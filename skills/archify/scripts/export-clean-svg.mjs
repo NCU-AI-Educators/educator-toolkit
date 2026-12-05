@@ -1,860 +1,855 @@
+#!/usr/bin/env node
+/**
+ * Publication-grade clean SVG exporter for Archify v3.3+ HTML artifacts.
+ * Built on upstream `renderers/shared/svg-bake.mjs` (zero browser launch required).
+ *
+ * Usage:
+ *   node scripts/export-clean-svg.mjs <input.html> [output.clean.svg] [light|dark] [--preset <preset>] [--transparent-bg] [--raw-sizes]
+ *   node scripts/export-clean-svg.mjs   # batch-export docs/figures/*.html in cwd
+ */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import {
+  BAKE_PRESETS,
+  BAKE_THEMES,
+  authoredPreset,
+  bakeSvg,
+  extractCanonicalSvg,
+  loadViewerStyles,
+} from '../renderers/shared/svg-bake.mjs';
 
-// 动态解析 archify 根目录，实现完全便携
-const archifyRoot = path.resolve(import.meta.dirname, '..');
-const { ChromeVisualBrowser, findChrome } = await import(path.join(archifyRoot, 'bin/visual-check.mjs'));
+const CJK_FONT_FALLBACK = "'JetBrains Mono', 'PingFang SC', 'Noto Sans CJK SC', 'Hiragino Sans GB', 'Microsoft YaHei', ui-monospace, SFMono-Regular, Menlo, Consolas, sans-serif";
 
-async function evaluate(cdp, sessionId, expression, awaitPromise = false) {
-  const response = await cdp.send('Runtime.evaluate', {
-    expression,
-    awaitPromise,
-    returnByValue: true,
-  }, sessionId);
-  if (response.exceptionDetails) {
-    throw new Error(response.exceptionDetails.exception?.description
-      || response.exceptionDetails.text
-      || 'Runtime.evaluate failed');
+function writeFileAtomically(targetPath, content) {
+  const resolved = path.resolve(targetPath);
+  const dir = path.dirname(resolved);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, resolved);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { }
+    throw err;
   }
-  return response.result?.value;
+}
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'");
+}
+
+function textEmWidth(raw) {
+  const s = decodeXmlEntities(raw).trim();
+  let em = 0;
+  for (const ch of s) {
+    if (/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(ch)) em += 1.04;
+    else if (/[A-Z]/.test(ch)) em += 0.66;
+    else if (ch === ' ') em += 0.32;
+    else em += 0.56;
+  }
+  return em;
+}
+
+function getAttr(tagText, name) {
+  const m = tagText.match(new RegExp(`\\b${name}="([^"]*)"`));
+  return m ? m[1] : null;
+}
+
+function getNumAttr(tagText, name, fallback = 0) {
+  const raw = getAttr(tagText, name);
+  if (raw === null) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function setAttr(tagText, name, value) {
+  const escaped = String(value);
+  const re = new RegExp(`(\\s${name}=")([^"]*)(")`);
+  if (re.test(tagText)) {
+    return tagText.replace(re, `$1${escaped}$3`);
+  }
+  if (tagText.endsWith('/>')) {
+    return `${tagText.slice(0, -2)} ${name}="${escaped}"/>`;
+  }
+  return `${tagText.slice(0, -1)} ${name}="${escaped}">`;
+}
+
+function mergeInlineStyle(tagText, decls) {
+  const existing = getAttr(tagText, 'style') || '';
+  const map = new Map();
+  for (const part of existing.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon === -1) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const val = part.slice(colon + 1).trim();
+    if (prop && val) map.set(prop, val);
+  }
+  for (const [prop, val] of Object.entries(decls)) {
+    map.set(prop.toLowerCase(), String(val));
+  }
+  const serialized = [...map.entries()].map(([p, v]) => `${p}: ${v}`).join('; ');
+  return setAttr(tagText, 'style', serialized);
+}
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
+}
+
+function lerpTarget(orig, target, k) {
+  return orig + (Math.max(orig, target) - orig) * k;
 }
 
 /**
- * 核心导出函数：将任何 Archify 生成的 HTML 图表清洗为出版级纯净矢量 SVG
- * @param {string} htmlPath - HTML 图表绝对或相对路径
- * @param {string} outputSvgPath - 目标 SVG 路径
- * @param {'light'|'dark'} theme - 色彩主题，默认 light
+ * Find balanced top-level `<g ...>...</g>` blocks whose opening tag matches `openPredicate`.
  */
-export async function exportCleanSvg(htmlPath, outputSvgPath, theme = 'light') {
-  const htmlAbs = path.resolve(htmlPath);
-  if (!fs.existsSync(htmlAbs)) {
-    throw new Error(`输入文件不存在: ${htmlAbs}`);
+function replaceBalancedGroups(xml, openPredicate, transformFn) {
+  let out = '';
+  let cursor = 0;
+  const tagRe = /<\/?g\b[^>]*>/g;
+  while (cursor < xml.length) {
+    tagRe.lastIndex = cursor;
+    const match = tagRe.exec(xml);
+    if (!match) {
+      out += xml.slice(cursor);
+      break;
+    }
+    const openTag = match[0];
+    if (openTag.startsWith('</') || openTag.endsWith('/>') || !openPredicate(openTag)) {
+      out += xml.slice(cursor, match.index + openTag.length);
+      cursor = match.index + openTag.length;
+      continue;
+    }
+    // Walk nested <g> / </g> to find the matching closing tag.
+    let depth = 1;
+    let endIndex = -1;
+    while (depth > 0) {
+      const next = tagRe.exec(xml);
+      if (!next) break;
+      const tok = next[0];
+      if (tok.startsWith('</')) {
+        depth -= 1;
+        if (depth === 0) endIndex = next.index + tok.length;
+      } else if (!tok.endsWith('/>')) {
+        depth += 1;
+      }
+    }
+    if (endIndex === -1) {
+      out += xml.slice(cursor);
+      break;
+    }
+    out += xml.slice(cursor, match.index);
+    const fullGroup = xml.slice(match.index, endIndex);
+    out += transformFn(fullGroup);
+    cursor = endIndex;
+  }
+  return out;
+}
+
+function scaleNodeCards(svg, k) {
+  return replaceBalancedGroups(
+    svg,
+    (open) => /\bdata-node-id="/.test(open),
+    (groupXml) => {
+      const rectMatch = groupXml.match(/<rect\b[^>]*class="c-mask"[^>]*>/)
+        || groupXml.match(/<rect\b[^>]*>/);
+      if (!rectMatch) return groupXml;
+
+      const rx = getNumAttr(rectMatch[0], 'x', NaN);
+      const ry = getNumAttr(rectMatch[0], 'y', NaN);
+      const rw = getNumAttr(rectMatch[0], 'width', NaN);
+      const rh = getNumAttr(rectMatch[0], 'height', NaN);
+      if (![rx, ry, rw, rh].every(Number.isFinite) || rw <= 0 || rh <= 0) return groupXml;
+
+      const texts = [...groupXml.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)];
+      if (!texts.length) return groupXml;
+
+      const availW = Math.max(24, rw - 10);
+      const parsed = texts.map((m) => {
+        const openTag = `<text${m[1]}>`;
+        const content = m[2];
+        const origFs = getNumAttr(openTag, 'font-size', 11);
+        let role = 'other';
+        let target = origFs;
+        let weight = getAttr(openTag, 'font-weight');
+        if (/\bdata-node-label\b/.test(openTag)) {
+          role = 'title';
+          target = 17.5;
+          weight = '700';
+        } else if (/data-detail="context"/.test(openTag)) {
+          role = 'sub';
+          target = 13.5;
+          weight = '600';
+        } else if (/data-detail="fine"/.test(openTag)) {
+          role = 'tag';
+          target = 12.0;
+          weight = '650';
+        }
+        const units = Math.max(1, textEmWidth(content));
+        const maxByWidth = availW / units;
+        const desired = Math.max(origFs, Math.min(lerpTarget(origFs, target, k), maxByWidth));
+        return {
+          full: m[0],
+          openTag,
+          content,
+          role,
+          origFs,
+          fs: desired,
+          weight,
+        };
+      });
+
+      // Vertical fit safety for 3-line cards so boosted lines never crowd vertically.
+      if (parsed.length >= 3) {
+        const sumOrig = parsed.reduce((acc, p) => acc + p.origFs, 0);
+        const sumDesired = parsed.reduce((acc, p) => acc + p.fs, 0);
+        const maxSum = rh * 0.74;
+        if (sumDesired > maxSum && sumDesired > sumOrig) {
+          const ratio = Math.max(0, (maxSum - sumOrig) / (sumDesired - sumOrig));
+          for (const p of parsed) {
+            p.fs = p.origFs + (p.fs - p.origFs) * ratio;
+          }
+        }
+      }
+
+      const baselines = parsed.length === 1
+        ? [ry + rh * 0.56]
+        : parsed.length === 2
+          ? [ry + rh * 0.43, ry + rh * 0.77]
+          : [ry + rh * 0.34, ry + rh * 0.63, ry + rh * 0.87];
+
+      let updated = groupXml;
+      let titleInfo = null;
+      parsed.forEach((p, idx) => {
+        const fs = round1(p.fs);
+        const y = idx < baselines.length ? round1(baselines[idx]) : getNumAttr(p.openTag, 'y', ry + rh * 0.5);
+        let newOpen = setAttr(p.openTag, 'font-size', fs);
+        if (p.weight) newOpen = setAttr(newOpen, 'font-weight', p.weight);
+        newOpen = setAttr(newOpen, 'y', y);
+        updated = updated.replace(p.full, `${newOpen}${p.content}</text>`);
+        if (p.role === 'title') {
+          const cx = getNumAttr(p.openTag, 'x', rx + rw / 2);
+          titleInfo = { cx, fs, content: p.content };
+        }
+      });
+
+      // Smart sigil guard: strip top-left icon when widened title approaches or enters the icon box (rx+4..rx+26).
+      if (titleInfo && /\bdata-semantic-sigil="/.test(updated)) {
+        const titleLeft = titleInfo.cx - (textEmWidth(titleInfo.content) * titleInfo.fs) / 2;
+        if (titleLeft < rx + (titleInfo.fs >= 13.5 ? 30 : 21)) {
+          updated = replaceBalancedGroups(
+            updated,
+            (open) => /\bdata-semantic-sigil="/.test(open),
+            () => '',
+          );
+        }
+      }
+
+      return updated;
+    },
+  );
+}
+
+function scaleBoundaryAndSegmentHeaders(svg, { vy, k, theme }) {
+  const isDark = theme === 'dark';
+
+  // 1. Architecture / Workflow structural frame headers
+  let out = replaceBalancedGroups(
+    svg,
+    (open) => /data-graph-role="structural-frame-label"/.test(open),
+    (groupXml) => {
+      const rectM = groupXml.match(/<rect\b[^>]*>/);
+      const textM = groupXml.match(/<text\b([^>]*)>([\s\S]*?)<\/text>/);
+      if (!rectM || !textM) return groupXml;
+
+      let rectTag = rectM[0];
+      const origX = getNumAttr(rectTag, 'x', 0);
+      const origY = getNumAttr(rectTag, 'y', 0);
+      const origW = getNumAttr(rectTag, 'width', 0);
+      const origH = getNumAttr(rectTag, 'height', 16);
+
+      const textOpen = `<text${textM[1]}>`;
+      const content = textM[2];
+      const origFs = getNumAttr(textOpen, 'font-size', 9);
+      const newFs = round1(lerpTarget(origFs, 16.5, k));
+
+      const newH = Math.max(origH, Math.ceil(newFs + 10));
+      const newY = round1(Math.max(vy + 2, origY - (newH - origH) * 1.15));
+      const newW = Math.max(origW, Math.ceil(textEmWidth(content) * newFs + 22));
+      const textY = round1(newY + newH * 0.73);
+
+      const amberFill = isDark ? 'rgba(245, 158, 11, 0.22)' : 'rgba(251, 191, 36, 0.22)';
+      const amberStroke = isDark ? 'rgba(251, 191, 36, 0.52)' : 'rgba(217, 119, 6, 0.50)';
+      rectTag = setAttr(rectTag, 'y', newY);
+      rectTag = setAttr(rectTag, 'width', newW);
+      rectTag = setAttr(rectTag, 'height', newH);
+      rectTag = setAttr(rectTag, 'rx', 6);
+      rectTag = mergeInlineStyle(rectTag, {
+        fill: amberFill,
+        stroke: amberStroke,
+        'stroke-width': '1px',
+        rx: '6px',
+      });
+
+      let newTextOpen = setAttr(textOpen, 'font-size', newFs);
+      newTextOpen = setAttr(newTextOpen, 'font-weight', '800');
+      newTextOpen = setAttr(newTextOpen, 'x', round1(origX + 8));
+      newTextOpen = setAttr(newTextOpen, 'y', textY);
+      newTextOpen = mergeInlineStyle(newTextOpen, {
+        fill: isDark ? '#fbbf24' : '#b45309',
+      });
+
+      return groupXml
+        .replace(rectM[0], rectTag)
+        .replace(textM[0], `${newTextOpen}${content}</text>`);
+    },
+  );
+
+  // 2. Sequence segment headers
+  out = replaceBalancedGroups(
+    out,
+    (open) => /data-graph-role="segment-label"/.test(open),
+    (groupXml) => {
+      const rectM = groupXml.match(/<rect\b[^>]*>/);
+      const textM = groupXml.match(/<text\b([^>]*)>([\s\S]*?)<\/text>/);
+      if (!rectM || !textM) return groupXml;
+
+      let rectTag = rectM[0];
+      const origX = getNumAttr(rectTag, 'x', 0);
+      const origY = getNumAttr(rectTag, 'y', 0);
+      const origW = getNumAttr(rectTag, 'width', 0);
+      const origH = getNumAttr(rectTag, 'height', 18);
+
+      const textOpen = `<text${textM[1]}>`;
+      const content = textM[2];
+      const origFs = getNumAttr(textOpen, 'font-size', 9);
+      const newFs = round1(lerpTarget(origFs, 14.5, k));
+
+      const newH = Math.max(origH, Math.ceil(newFs + 8));
+      const newY = round1(Math.max(vy + 2, origY - (newH - origH) * 0.85));
+      const newW = Math.max(origW, Math.ceil(textEmWidth(content) * newFs + 20));
+      const textY = round1(newY + newH * 0.73);
+
+      const blueFill = isDark ? 'rgba(59, 130, 246, 0.24)' : 'rgba(59, 130, 246, 0.14)';
+      const blueStroke = isDark ? 'rgba(96, 165, 250, 0.50)' : 'rgba(37, 99, 235, 0.40)';
+      rectTag = setAttr(rectTag, 'y', newY);
+      rectTag = setAttr(rectTag, 'width', newW);
+      rectTag = setAttr(rectTag, 'height', newH);
+      rectTag = setAttr(rectTag, 'rx', 5);
+      rectTag = mergeInlineStyle(rectTag, {
+        fill: blueFill,
+        stroke: blueStroke,
+        'stroke-width': '1px',
+        rx: '5px',
+      });
+
+      let newTextOpen = setAttr(textOpen, 'font-size', newFs);
+      newTextOpen = setAttr(newTextOpen, 'font-weight', '750');
+      newTextOpen = setAttr(newTextOpen, 'x', round1(origX + 8));
+      newTextOpen = setAttr(newTextOpen, 'y', textY);
+      newTextOpen = mergeInlineStyle(newTextOpen, {
+        fill: isDark ? '#93c5fd' : '#1e40af',
+      });
+
+      return groupXml
+        .replace(rectM[0], rectTag)
+        .replace(textM[0], `${newTextOpen}${content}</text>`);
+    },
+  );
+
+  return out;
+}
+
+function scaleWorkflowPhasesAndLanes(svg, k) {
+  // Phase chips: <rect ... class="c-mask phase-chip"/> followed immediately by <text ...>...</text>
+  let out = svg.replace(
+    /(<rect\b[^>]*class="[^"]*\bphase-chip\b[^"]*"[^>]*\/>)(\s*)(<text\b[^>]*>[\s\S]*?<\/text>)/g,
+    (full, rectTag, ws, textEl) => {
+      const textM = textEl.match(/^(<text\b[^>]*>)([\s\S]*?)(<\/text>)$/);
+      if (!textM) return full;
+      const origX = getNumAttr(rectTag, 'x', 0);
+      const origY = getNumAttr(rectTag, 'y', 0);
+      const origW = getNumAttr(rectTag, 'width', 80);
+      const origH = getNumAttr(rectTag, 'height', 16);
+      const cx = origX + origW / 2;
+      const cy = origY + origH / 2;
+
+      const origFs = getNumAttr(textM[1], 'font-size', 8);
+      const newFs = round1(lerpTarget(origFs, 13.0, k));
+      const newW = Math.max(origW, Math.ceil(textEmWidth(textM[2]) * newFs + 22));
+      const newH = Math.max(origH, Math.ceil(newFs + 8));
+      const newX = round1(cx - newW / 2);
+      const newY = round1(cy - newH / 2);
+      const textY = round1(newY + newH * 0.72);
+      const rx = Math.round(newH / 2);
+
+      let newRect = setAttr(rectTag, 'x', newX);
+      newRect = setAttr(newRect, 'y', newY);
+      newRect = setAttr(newRect, 'width', newW);
+      newRect = setAttr(newRect, 'height', newH);
+      newRect = setAttr(newRect, 'rx', rx);
+      newRect = mergeInlineStyle(newRect, { rx: `${rx}px` });
+
+      let newTextOpen = setAttr(textM[1], 'font-size', newFs);
+      newTextOpen = setAttr(newTextOpen, 'font-weight', '700');
+      newTextOpen = setAttr(newTextOpen, 'y', textY);
+
+      return `${newRect}${ws}${newTextOpen}${textM[2]}</text>`;
+    },
+  );
+
+  // Lane titles following <rect ... class="c-lane" .../>
+  out = out.replace(
+    /(<rect\b[^>]*class="[^"]*\bc-lane\b[^"]*"[^>]*\/>)(\s*)(<text\b[^>]*>[\s\S]*?<\/text>)/g,
+    (full, laneRect, ws, textEl) => {
+      const textM = textEl.match(/^(<text\b[^>]*>)([\s\S]*?)(<\/text>)$/);
+      if (!textM) return full;
+      const origFs = getNumAttr(textM[1], 'font-size', 10);
+      const origY = getNumAttr(textM[1], 'y', 0);
+      const newFs = round1(lerpTarget(origFs, 15.0, k));
+      let newTextOpen = setAttr(textM[1], 'font-size', newFs);
+      newTextOpen = setAttr(newTextOpen, 'font-weight', '750');
+      if (origY > 2) newTextOpen = setAttr(newTextOpen, 'y', round1(origY - 2));
+      return `${laneRect}${ws}${newTextOpen}${textM[2]}</text>`;
+    },
+  );
+
+  return out;
+}
+
+function edgePillStyle(textClass, isDark, isSequenceMsg = false) {
+  if (/t-edge-emphasis/.test(textClass)) {
+    return {
+      fill: isDark
+        ? (isSequenceMsg ? 'rgba(6, 78, 59, 0.92)' : 'rgba(16, 185, 129, 0.22)')
+        : (isSequenceMsg ? 'rgba(236, 253, 245, 0.95)' : 'rgba(16, 185, 129, 0.14)'),
+      stroke: isDark ? 'rgba(52, 211, 153, 0.50)' : 'rgba(5, 150, 105, 0.45)',
+    };
+  }
+  if (/t-edge-security/.test(textClass)) {
+    return {
+      fill: isDark
+        ? (isSequenceMsg ? 'rgba(136, 19, 55, 0.92)' : 'rgba(244, 63, 94, 0.22)')
+        : (isSequenceMsg ? 'rgba(255, 241, 242, 0.95)' : 'rgba(244, 63, 94, 0.14)'),
+      stroke: isDark ? 'rgba(251, 113, 133, 0.50)' : 'rgba(225, 29, 72, 0.45)',
+    };
+  }
+  if (/t-edge-dashed/.test(textClass)) {
+    return {
+      fill: isDark
+        ? (isSequenceMsg ? 'rgba(76, 29, 149, 0.92)' : 'rgba(139, 92, 246, 0.22)')
+        : (isSequenceMsg ? 'rgba(245, 243, 255, 0.95)' : 'rgba(124, 58, 237, 0.14)'),
+      stroke: isDark ? 'rgba(167, 139, 250, 0.50)' : 'rgba(124, 58, 237, 0.45)',
+    };
+  }
+  return {
+    fill: isDark ? 'rgba(30, 41, 59, 0.94)' : 'rgba(248, 250, 252, 0.95)',
+    stroke: isDark ? 'rgba(100, 116, 139, 0.55)' : 'rgba(148, 163, 184, 0.50)',
+  };
+}
+
+function transformSingleEdgeLabelGroup(groupXml, { vx, vw, k, isDark, isSequenceMsg }) {
+  const rectM = groupXml.match(/<rect\b[^>]*class="[^"]*\bc-mask\b[^"]*"[^>]*>/);
+  const textM = groupXml.match(/<text\b([^>]*)>([\s\S]*?)<\/text>/);
+  if (!rectM || !textM) return groupXml;
+
+  let rectTag = rectM[0];
+  const origX = getNumAttr(rectTag, 'x', 0);
+  const origY = getNumAttr(rectTag, 'y', 0);
+  const origW = getNumAttr(rectTag, 'width', 40);
+  const origH = getNumAttr(rectTag, 'height', 14);
+  const cx = origX + origW / 2;
+  const cy = origY + origH / 2;
+
+  const textOpen = `<text${textM[1]}>`;
+  const content = textM[2];
+  const origFs = getNumAttr(textOpen, 'font-size', 8.5);
+  const isTightWorkflow = origFs < 8.8;
+  const target = isTightWorkflow ? 9.5 : 13.5;
+  let newFs = lerpTarget(origFs, target, k);
+  const units = Math.max(1, textEmWidth(content));
+
+  let newW = Math.max(origW, Math.ceil(units * newFs + (isTightWorkflow ? 10 : 18)));
+  if (isTightWorkflow) {
+    const maxW = Math.max(origW + 6, origW * 1.15);
+    if (newW > maxW) {
+      newW = Math.ceil(maxW);
+      newFs = Math.max(origFs, Math.min(newFs, (newW - 8) / units));
+    }
+  }
+  newFs = round1(newFs);
+
+  const newH = Math.max(origH, Math.ceil(newFs + 7));
+  const newX = round1(Math.max(vx + 4, Math.min(cx - newW / 2, vx + vw - newW - 4)));
+  const newY = round1(isSequenceMsg ? (origY - (newH - origH)) : (cy - newH / 2));
+  const newCx = round1(newX + newW / 2);
+  const origTextX = getNumAttr(textOpen, 'x', cx);
+  const textX = round1(origTextX + (newCx - cx));
+  const textY = round1(newY + newH * 0.72);
+
+  const { fill, stroke } = edgePillStyle(getAttr(textOpen, 'class') || '', isDark, isSequenceMsg);
+  rectTag = setAttr(rectTag, 'x', newX);
+  rectTag = setAttr(rectTag, 'y', newY);
+  rectTag = setAttr(rectTag, 'width', newW);
+  rectTag = setAttr(rectTag, 'height', newH);
+  rectTag = setAttr(rectTag, 'rx', 5);
+  rectTag = mergeInlineStyle(rectTag, {
+    fill,
+    stroke,
+    'stroke-width': '0.9px',
+    rx: '5px',
+  });
+
+  let newTextOpen = setAttr(textOpen, 'font-size', newFs);
+  newTextOpen = setAttr(newTextOpen, 'font-weight', '700');
+  newTextOpen = setAttr(newTextOpen, 'x', textX);
+  newTextOpen = setAttr(newTextOpen, 'y', textY);
+
+  return groupXml
+    .replace(rectM[0], rectTag)
+    .replace(textM[0], `${newTextOpen}${content}</text>`);
+}
+
+function scaleEdgeLabels(svg, { vx, vw, k, theme }) {
+  const isDark = theme === 'dark';
+
+  // 1. Direct edge label groups in architecture / workflow
+  let out = replaceBalancedGroups(
+    svg,
+    (open) => /\bdata-edge-from="/.test(open) && /data-detail="context"/.test(open),
+    (groupXml) => transformSingleEdgeLabelGroup(groupXml, { vx, vw, k, isDark, isSequenceMsg: false }),
+  );
+
+  // 2. Sequence message groups wrapping a <path> and an inner <g data-detail="context">
+  out = replaceBalancedGroups(
+    out,
+    (open) => /\bdata-edge-from="/.test(open) && !/data-detail="context"/.test(open),
+    (outerGroup) => replaceBalancedGroups(
+      outerGroup,
+      (innerOpen) => /data-detail="context"/.test(innerOpen),
+      (innerGroup) => transformSingleEdgeLabelGroup(innerGroup, { vx, vw, k, isDark, isSequenceMsg: true }),
+    ),
+  );
+
+  return out;
+}
+
+function shiftSvgElementX(elXml, dx) {
+  if (Math.abs(dx) < 0.05) return elXml;
+  let shifted = elXml.replace(/\bx="([-0-9.]+)"/, (_, val) => `x="${round1(Number(val) + dx)}"`);
+  shifted = shifted.replace(/\bx1="([-0-9.]+)"/, (_, val) => `x1="${round1(Number(val) + dx)}"`);
+  shifted = shifted.replace(/\bx2="([-0-9.]+)"/, (_, val) => `x2="${round1(Number(val) + dx)}"`);
+  if (/^<path\b/.test(shifted)) {
+    shifted = shifted.replace(/\bd="([^"]+)"/, (_, d) => {
+      const nextD = d.replace(/([ML])\s*([-0-9.]+)\s+([-0-9.]+)/g, (__, cmd, x, y) => (
+        `${cmd} ${round1(Number(x) + dx)} ${y}`
+      ));
+      return `d="${nextD}"`;
+    });
+  }
+  return shifted;
+}
+
+function scaleAndReflowLegend(svg, { vx, vw, k }) {
+  return replaceBalancedGroups(
+    svg,
+    (open) => /\bdata-legend=""/.test(open),
+    (legendXml) => {
+      // Boost legend heading <text> directly inside <g data-legend="">
+      let out = legendXml.replace(
+        /(<g\b[^>]*data-legend=""[^>]*>\s*)(<text\b([^>]*)>([\s\S]*?)<\/text>)/,
+        (_, prefix, textEl, attrs, content) => {
+          const origFs = getNumAttr(`<text${attrs}>`, 'font-size', 12);
+          const newFs = round1(lerpTarget(origFs, 15.5, k));
+          let open = setAttr(`<text${attrs}>`, 'font-size', newFs);
+          open = setAttr(open, 'font-weight', '700');
+          return `${prefix}${open}${content}</text>`;
+        },
+      );
+
+      // Parse legend items
+      const itemGroups = [];
+      replaceBalancedGroups(
+        out,
+        (open) => /\bdata-legend-semantic-kind="/.test(open),
+        (itemXml) => {
+          const openM = itemXml.match(/^<g\b[^>]*>/);
+          const textM = itemXml.match(/<text\b([^>]*)>([\s\S]*?)<\/text>/);
+          if (!openM || !textM) return itemXml;
+          const origX = getNumAttr(openM[0], 'data-legend-x', getNumAttr(`<text${textM[1]}>`, 'x', 40) - 22);
+          const baseline = getNumAttr(openM[0], 'data-legend-baseline', getNumAttr(`<text${textM[1]}>`, 'y', 0));
+          const textX = getNumAttr(`<text${textM[1]}>`, 'x', origX + 22);
+          const swatchSpan = Math.max(16, textX - origX);
+          const origFs = getNumAttr(`<text${textM[1]}>`, 'font-size', 10);
+          itemGroups.push({
+            raw: itemXml,
+            openTag: openM[0],
+            textM,
+            origX,
+            baseline,
+            swatchSpan,
+            origFs,
+            content: textM[2],
+            units: Math.max(1, textEmWidth(textM[2])),
+          });
+          return itemXml;
+        },
+      );
+
+      if (!itemGroups.length) return out;
+
+      // Group items into rows by baseline (±4px)
+      const rows = [];
+      for (const item of itemGroups) {
+        let row = rows.find((r) => Math.abs(r.baseline - item.baseline) <= 4);
+        if (!row) {
+          row = { baseline: item.baseline, items: [] };
+          rows.push(row);
+        }
+        row.items.push(item);
+      }
+
+      const itemGap = 16;
+      const minStartX = Math.min(...itemGroups.map((i) => i.origX));
+      const availRowW = Math.max(240, vw - (minStartX - vx) - 24);
+      const targetFs = lerpTarget(itemGroups[0].origFs, 12.5, k);
+
+      // Compute uniform max font size that fits every row cleanly
+      let rowFs = targetFs;
+      for (const row of rows) {
+        const fixedW = row.items.reduce((acc, it) => acc + it.swatchSpan, 0)
+          + itemGap * Math.max(0, row.items.length - 1);
+        const totalUnits = row.items.reduce((acc, it) => acc + it.units, 0);
+        if (fixedW + totalUnits * rowFs > availRowW && totalUnits > 0) {
+          rowFs = Math.min(rowFs, (availRowW - fixedW) / totalUnits);
+        }
+      }
+      rowFs = round1(Math.max(itemGroups[0].origFs, rowFs));
+
+      const replacements = new Map();
+      for (const row of rows) {
+        row.items.sort((a, b) => a.origX - b.origX);
+        let cursorX = row.items[0].origX;
+        for (const item of row.items) {
+          const dx = cursorX - item.origX;
+          let updatedItem = item.raw.replace(/<[^>]+>/g, (tag) => {
+            if (/^<(rect|path|line)\b/.test(tag)) return shiftSvgElementX(tag, dx);
+            return tag;
+          });
+          const textOpen = `<text${item.textM[1]}>`;
+          let newTextOpen = setAttr(textOpen, 'font-size', rowFs);
+          newTextOpen = setAttr(newTextOpen, 'font-weight', '550');
+          newTextOpen = shiftSvgElementX(newTextOpen, dx);
+          updatedItem = updatedItem.replace(item.textM[0], `${newTextOpen}${item.content}</text>`);
+          const itemW = Math.ceil(item.swatchSpan + item.units * rowFs);
+          updatedItem = updatedItem.replace(
+            item.openTag,
+            setAttr(setAttr(item.openTag, 'data-legend-x', round1(cursorX)), 'data-legend-width', itemW),
+          );
+          replacements.set(item.raw, updatedItem);
+          cursorX += itemW + itemGap;
+        }
+      }
+
+      for (const [origItem, nextItem] of replacements) {
+        out = out.replace(origItem, nextItem);
+      }
+      return out;
+    },
+  );
+}
+
+function applyAdaptiveTypography(svg, { theme, rawSizes = false }) {
+  if (rawSizes) return svg;
+  const vbMatch = svg.match(/\bviewBox="([^"]+)"/);
+  if (!vbMatch) return svg;
+  const parts = vbMatch[1].trim().split(/[\s,]+/).map(Number);
+  if (parts.length !== 4 || !parts.every(Number.isFinite)) return svg;
+  const [vx, vy, vw] = parts;
+  const k = Math.max(0, Math.min(1, (vw - 520) / 480));
+  if (k <= 0.05) return svg;
+
+  let out = scaleNodeCards(svg, k);
+  out = scaleBoundaryAndSegmentHeaders(out, { vy, k, theme });
+  out = scaleWorkflowPhasesAndLanes(out, k);
+  out = scaleEdgeLabels(out, { vx, vw, k, theme });
+  out = scaleAndReflowLegend(out, { vx, vw, k });
+  return out;
+}
+
+function applyPublicationPolish(bakedSvg, { theme, transparentBg = false, rawSizes = false }) {
+  let svg = bakedSvg;
+
+  // 1. Prioritize CJK-capable font fallback alongside JetBrains Mono for Typst/Word/Inkscape.
+  svg = svg.replace(
+    /svg\s*\{\s*font-family:\s*[^;]+;\s*\}/,
+    `svg { font-family: ${CJK_FONT_FALLBACK}; }`,
+  );
+
+  // 2. Remove unused custom-property variable declaration block emitted by bakeSvg;
+  //    all CSS rules and inline styles have already been resolved to concrete values.
+  svg = svg.replace(
+    new RegExp(`\\nsvg\\[data-theme="${theme}"\\]\\s*\\{[^}]*\\}`, 'g'),
+    '',
+  );
+
+  // 3. Optionally drop the full-canvas background rect for transparent document embedding.
+  if (transparentBg) {
+    svg = svg.replace(/<rect class="archify-bake-background"[^>]*\/>/, '');
   }
 
-  const chromePath = findChrome() || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  const browser = new ChromeVisualBrowser(chromePath);
+  // 4. Strip interactive viewer-only attributes from <g> elements without altering geometry.
+  svg = svg.replace(/<g\b[^>]*>/g, (openTag) => openTag
+    .replace(/\s+tabindex="[^"]*"/g, '')
+    .replace(/\s+role="button"/g, '')
+    .replace(/\s+aria-pressed="[^"]*"/g, ''));
 
-  try {
-    const sessionId = await browser.sessionPromise;
-    const url = new URL(pathToFileURL(htmlAbs).href);
-    url.searchParams.set('theme', theme);
+  // 5. Apply width-budgeted adaptive print typography scaling & frosted badge expansion.
+  svg = applyAdaptiveTypography(svg, { theme, rawSizes });
 
-    const navigation = await browser.cdp.send('Page.navigate', { url: url.href }, sessionId);
-    if (navigation.errorText) throw new Error(`Chrome 导航失败: ${navigation.errorText}`);
-    for (let i = 0; i < 60; i++) {
-      const ready = await evaluate(browser.cdp, sessionId, `document.readyState !== 'loading' && Boolean(document.querySelector('svg'))`).catch(() => false);
-      if (ready) break;
-      await new Promise(r => setTimeout(r, 50));
+  // 6. Self-check assertions: zero unresolved var(--...) or color-mix(...), keep license metadata.
+  if (/var\(--/i.test(svg)) {
+    throw new Error('export-clean-svg: emitted SVG still contains unresolved var(--...) references');
+  }
+  if (/color-mix\(/i.test(svg)) {
+    throw new Error('export-clean-svg: emitted SVG still contains uncompiled color-mix(...) expressions');
+  }
+  if (!svg.includes('id="archify-software-notices"')) {
+    throw new Error('export-clean-svg: missing required archify-software-notices metadata');
+  }
+
+  return svg;
+}
+
+/**
+ * Convert a finalized Archify HTML artifact into a publication-grade clean SVG.
+ * @param {string} htmlPath
+ * @param {string} [outputSvgPath]
+ * @param {'light'|'dark'|{theme?: 'light'|'dark', preset?: string, transparentBg?: boolean, rawSizes?: boolean}} [themeOrOptions='light']
+ * @returns {Promise<string>}
+ */
+export async function exportCleanSvg(htmlPath, outputSvgPath, themeOrOptions = 'light') {
+  const opts = typeof themeOrOptions === 'string'
+    ? { theme: themeOrOptions }
+    : (themeOrOptions || {});
+  const theme = opts.theme || 'light';
+  const transparentBg = Boolean(opts.transparentBg);
+  const rawSizes = Boolean(opts.rawSizes);
+
+  if (!BAKE_THEMES.includes(theme)) {
+    throw new Error(`Invalid theme "${theme}". Expected one of: ${BAKE_THEMES.join(', ')}`);
+  }
+  if (opts.preset !== undefined && !BAKE_PRESETS.includes(opts.preset)) {
+    throw new Error(`Invalid preset "${opts.preset}". Expected one of: ${BAKE_PRESETS.join(', ')}`);
+  }
+
+  const htmlAbs = path.resolve(htmlPath);
+  if (!fs.existsSync(htmlAbs) || !fs.statSync(htmlAbs).isFile()) {
+    throw new Error(`Input HTML file not found: ${htmlAbs}`);
+  }
+
+  const targetSvg = outputSvgPath || htmlAbs.replace(/\.html$/i, '.clean.svg');
+  const html = fs.readFileSync(htmlAbs, 'utf8');
+  const rawSvg = extractCanonicalSvg(html);
+  const resolvedPreset = opts.preset || authoredPreset(rawSvg) || 'classic';
+  const styles = loadViewerStyles();
+
+  const baked = bakeSvg(rawSvg, {
+    theme,
+    preset: resolvedPreset,
+    styles,
+  });
+  const cleanSvg = applyPublicationPolish(baked, { theme, transparentBg, rawSizes });
+
+  writeFileAtomically(targetSvg, cleanSvg);
+
+  const viewBoxMatch = cleanSvg.match(/\bviewBox="([^"]+)"/);
+  const viewBox = viewBoxMatch ? viewBoxMatch[1] : 'unknown';
+  const bytes = Buffer.byteLength(cleanSvg, 'utf8');
+  console.log(`Exported ${targetSvg} (${bytes} B, viewBox=${viewBox}, theme=${theme}, preset=${resolvedPreset})`);
+  return cleanSvg;
+}
+
+function parseCliArgs(argv) {
+  const positionals = [];
+  const options = { transparentBg: false, rawSizes: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--transparent-bg') {
+      options.transparentBg = true;
+    } else if (arg === '--raw-sizes') {
+      options.rawSizes = true;
+    } else if (arg === '--preset') {
+      options.preset = argv[i + 1];
+      if (!options.preset) throw new Error('--preset requires a value');
+      i += 1;
+    } else if (arg.startsWith('--preset=')) {
+      options.preset = arg.slice('--preset='.length);
+    } else if (arg === '-h' || arg === '--help') {
+      options.help = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`);
+    } else {
+      positionals.push(arg);
     }
-
-    // 确保字体与主题计算就绪
-    await evaluate(browser.cdp, sessionId, `(function () {
-      document.documentElement.setAttribute('data-theme', '${theme}');
-      document.documentElement.setAttribute('data-motion', 'still');
-      return document.fonts ? document.fonts.ready.catch(function () {}) : null;
-    })()`, true);
-
-    // 提取纯净核心 SVG 实体并内联所有计算后的真实样式，彻底剥离所有网页 UI 交互控件
-    const svgContent = await evaluate(browser.cdp, sessionId, `(function () {
-      var svg = document.querySelector('.diagram-container svg') || document.querySelector('svg');
-      if (!svg) return null;
-      
-      var clone = svg.cloneNode(true);
-      
-      // 1. 双树同步递归函数：1:1 固化每一个图形节点的最终计算样式
-      var shapeTags = ['rect', 'path', 'polygon', 'polyline', 'circle', 'ellipse', 'line'];
-      var isDark = (document.documentElement.getAttribute('data-theme') || '${theme}') === 'dark';
-      
-      function syncStyles(orig, target) {
-        if (!orig || !target || orig.nodeType !== 1) return;
-        var tag = orig.tagName.toLowerCase();
-        var cs = window.getComputedStyle(orig);
-
-        if (shapeTags.indexOf(tag) !== -1) {
-          // 填充处理 (为小标题背景框与连线标签保留同色系半透明特性)
-          var fill = cs.fill;
-          if (orig.getAttribute('data-graph-role') === 'structural-frame-label-mask') {
-            fill = 'rgba(251, 191, 36, 0.22)';
-          } else if (orig.getAttribute('data-graph-role') === 'stage-badge') {
-            fill = 'rgba(59, 130, 246, 0.14)';
-          } else if (orig.closest && (
-            orig.closest('g[data-edge-id]') ||
-            orig.closest('g[data-edge-from]') ||
-            orig.closest('g[data-edge-key]') ||
-            (orig.closest('g[data-detail="context"]') && !orig.closest('g[data-node-id]'))
-          ) && orig.classList.contains('c-mask')) {
-            var edgeG = orig.closest('g[data-edge-id], g[data-edge-from], g[data-edge-key], g[data-detail="context"]');
-            var siblingText = edgeG ? edgeG.querySelector('text') : null;
-            var textCs = siblingText ? window.getComputedStyle(siblingText) : null;
-            var textFill = textCs ? (textCs.fill || '') : '';
-            var edgeId = edgeG ? (edgeG.getAttribute('data-edge-id') || '') : '';
-            var siblingPath = edgeG ? (edgeG.querySelector('path') || (edgeG.parentElement ? edgeG.parentElement.querySelector('path') : null)) : null;
-            var pathClass = siblingPath ? (siblingPath.getAttribute('class') || '') : '';
-            var pathStroke = siblingPath ? (siblingPath.getAttribute('stroke') || '') : '';
-
-            if (textFill.includes('5, 150, 105') || textFill.includes('16, 185, 129') || pathClass.includes('a-emphasis') || pathStroke.includes('5, 150, 105') || edgeId === 'e_iou_coco' || edgeId === 'dgp-to-map' || edgeId === 'f-fuse-gate' || edgeId === 'f-gate-store') {
-              fill = 'rgba(16, 185, 129, 0.14)';
-            } else if (textFill.includes('124, 58, 237') || textFill.includes('167, 139, 250') || pathClass.includes('a-dashed') || pathStroke.includes('124, 58, 237') || edgeId === 'e_iou_quarantine' || edgeId === 'map-to-dgp') {
-              fill = 'rgba(124, 58, 237, 0.14)';
-            } else if (textFill.includes('225, 29, 72') || textFill.includes('244, 63, 94') || pathClass.includes('a-security') || pathStroke.includes('225, 29, 72')) {
-              fill = 'rgba(244, 63, 94, 0.14)';
-            } else {
-              // 默认中性色连线：应用浅石板蓝灰半透明 (65% 透明度)，彻底消除全白生硬方块
-              fill = isDark ? 'rgba(30, 41, 59, 0.75)' : 'rgba(226, 232, 240, 0.65)';
-            }
-          }
-
-          if (fill && fill !== 'none' && fill !== 'rgba(0, 0, 0, 0)') {
-            target.setAttribute('fill', fill);
-          } else {
-            target.setAttribute('fill', 'none');
-          }
-
-          // 描边处理
-          var stroke = cs.stroke;
-          var strokeWidth = cs.strokeWidth;
-          var strokeDash = cs.strokeDasharray;
-
-          if (orig.getAttribute('data-graph-role') === 'structural-frame-label-mask') {
-            stroke = 'rgba(217, 119, 6, 0.45)';
-            strokeWidth = '1px';
-          } else if (orig.getAttribute('data-graph-role') === 'stage-badge') {
-            stroke = 'rgba(37, 99, 235, 0.35)';
-            strokeWidth = '1px';
-          } else if (orig.closest && (
-            orig.closest('g[data-edge-id]') ||
-            orig.closest('g[data-edge-from]') ||
-            orig.closest('g[data-edge-key]') ||
-            (orig.closest('g[data-detail="context"]') && !orig.closest('g[data-node-id]'))
-          ) && orig.classList.contains('c-mask')) {
-            var edgeG = orig.closest('g[data-edge-id], g[data-edge-from], g[data-edge-key], g[data-detail="context"]');
-            var siblingText = edgeG ? edgeG.querySelector('text') : null;
-            var textCs = siblingText ? window.getComputedStyle(siblingText) : null;
-            var textFill = textCs ? (textCs.fill || '') : '';
-            var edgeId = edgeG ? (edgeG.getAttribute('data-edge-id') || '') : '';
-            var siblingPath = edgeG ? (edgeG.querySelector('path') || (edgeG.parentElement ? edgeG.parentElement.querySelector('path') : null)) : null;
-            var pathClass = siblingPath ? (siblingPath.getAttribute('class') || '') : '';
-            var pathStroke = siblingPath ? (siblingPath.getAttribute('stroke') || '') : '';
-
-            if (textFill.includes('5, 150, 105') || textFill.includes('16, 185, 129') || pathClass.includes('a-emphasis') || pathStroke.includes('5, 150, 105') || edgeId === 'e_iou_coco' || edgeId === 'dgp-to-map' || edgeId === 'f-fuse-gate' || edgeId === 'f-gate-store') {
-              stroke = 'rgba(5, 150, 105, 0.5)';
-              strokeWidth = '1px';
-            } else if (textFill.includes('124, 58, 237') || textFill.includes('167, 139, 250') || pathClass.includes('a-dashed') || pathStroke.includes('124, 58, 237') || edgeId === 'e_iou_quarantine' || edgeId === 'map-to-dgp') {
-              stroke = 'rgba(124, 58, 237, 0.5)';
-              strokeWidth = '1px';
-            } else if (textFill.includes('225, 29, 72') || textFill.includes('244, 63, 94') || pathClass.includes('a-security') || pathStroke.includes('225, 29, 72')) {
-              stroke = 'rgba(225, 29, 72, 0.5)';
-              strokeWidth = '1px';
-            } else {
-              stroke = isDark ? 'rgba(71, 85, 105, 0.6)' : 'rgba(148, 163, 184, 0.55)';
-              strokeWidth = '0.8px';
-            }
-          }
-
-          if (stroke && stroke !== 'none' && stroke !== 'rgba(0, 0, 0, 0)') {
-            target.setAttribute('stroke', stroke);
-            if (strokeWidth && strokeWidth !== '0px') {
-              target.setAttribute('stroke-width', strokeWidth);
-            }
-            if (strokeDash && strokeDash !== 'none') {
-              target.setAttribute('stroke-dasharray', strokeDash);
-            }
-          } else {
-            target.setAttribute('stroke', 'none');
-          }
-
-          // 透明度
-          var opacity = cs.opacity;
-          if (opacity && opacity !== '1') {
-            target.setAttribute('opacity', opacity);
-          }
-        } else if (tag === 'text' || tag === 'tspan') {
-          // 文本节点样式
-          var textFill = cs.fill;
-          if (textFill && textFill !== 'none') {
-            target.setAttribute('fill', textFill);
-          } else {
-            target.setAttribute('fill', '#0f172a');
-          }
-          target.setAttribute('stroke', 'none');
-          target.setAttribute('font-family', 'PingFang SC, "Microsoft YaHei", Arial, sans-serif');
-
-          // 出版级字号重塑引擎 (Publication-Grade Typography Scaling)
-          var origAttrSize = parseFloat(orig.getAttribute('font-size'));
-          var csSize = parseFloat(cs.fontSize);
-          var curSize = origAttrSize || csSize || 12.0;
-          var weight = orig.getAttribute('font-weight') || cs.fontWeight || '600';
-          var textContent = orig.textContent.trim();
-
-          var participantG = orig.closest && (
-            orig.closest('g[data-node-context="Sequence participant"]') ||
-            orig.closest('g[data-node-context*="participant"]') ||
-            orig.closest('g[id^="node-"]') ||
-            orig.closest('g[data-node-id]')
-          );
-
-          var newSize = curSize;
-
-          if (orig.hasAttribute('data-stage-label') || orig.classList.contains('t-stage')) {
-            newSize = Math.max(curSize, 18.0);
-            weight = '800';
-            target.setAttribute('fill', 'rgb(30, 64, 175)');
-          } else if (orig.hasAttribute('data-boundary-label')) {
-            newSize = Math.max(curSize, 17.5);
-            weight = '800';
-            target.setAttribute('fill', 'rgb(180, 83, 9)');
-          } else if ((new RegExp('^[0-9]{2}[ ]*[/]').test(textContent) && !orig.closest('[data-legend]')) || orig.classList.contains('t-dim')) {
-            // 泳道/分区大标题 (如 01 / 规则轨)
-            newSize = Math.max(curSize, 17.5);
-            weight = '800';
-            target.setAttribute('fill', '#0f172a');
-          } else if (orig.closest && (orig.closest('g[data-edge-from]') || orig.closest('g[data-edge-key]'))) {
-            // 时序图消息文字：关键主线业务逻辑，升级至清晰醒目的 13.0px 粗体
-            newSize = 13.0;
-            weight = '700';
-            if (textFill.includes('100, 116, 139') || textFill.includes('148, 163, 184') || !textFill || textFill === 'none') {
-              target.setAttribute('fill', '#0f172a');
-            }
-          } else if (orig.closest && (
-            orig.closest('g[data-edge-id]') ||
-            (orig.closest('g[data-detail="context"]') && !participantG)
-          )) {
-            // 架构图与工作流连线文字：升级至 11.5px 粗体，平衡连线空间与可读性
-            newSize = 11.5;
-            weight = '700';
-            var edgeG = orig.closest('g[data-edge-id]');
-            var edgeId = edgeG ? edgeG.getAttribute('data-edge-id') : '';
-            
-            if (textFill.includes('100, 116, 139') || textFill.includes('148, 163, 184') || !textFill || textFill === 'none') {
-              target.setAttribute('fill', '#0f172a');
-            }
-          } else if (participantG) {
-            var cardRect = participantG.querySelector('rect');
-            var cardW = cardRect ? parseFloat(cardRect.getAttribute('width') || '120') : 120;
-            if (cardW <= 100) {
-              // 紧凑型节点 (如时序图顶部小卡片)
-              if (orig.hasAttribute('data-node-label') || orig.classList.contains('t-primary')) {
-                newSize = Math.max(curSize, 13.5);
-                weight = '700';
-                target.setAttribute('fill', '#0f172a');
-              } else if (orig.getAttribute('data-detail') === 'context' || orig.classList.contains('t-muted')) {
-                newSize = Math.max(curSize, 11.5);
-                weight = '600';
-                target.setAttribute('fill', 'rgb(51, 65, 85)');
-              } else {
-                newSize = Math.max(curSize, 10.5);
-                weight = '600';
-              }
-            } else {
-              // 标准组件卡片 (宽 > 100px)：出版级强化易读性，彻底消除第 2、3 行字体微小无法阅读的缺陷
-              if (orig.hasAttribute('data-node-label') || orig.classList.contains('t-primary')) {
-                newSize = 13.5;
-                weight = '700';
-                target.setAttribute('fill', '#0f172a');
-              } else if (orig.getAttribute('data-detail') === 'context' || orig.classList.contains('t-muted')) {
-                newSize = 12.5;
-                weight = '600';
-                target.setAttribute('fill', 'rgb(30, 41, 59)'); // 加深为高对比深石板墨色
-              } else if (orig.getAttribute('data-detail') === 'fine') {
-                newSize = 11.5;
-                weight = '700';
-                // 若原先是彩色细分标签，保留彩色或加深
-                if (!textFill || textFill.includes('100, 116, 139') || textFill.includes('148, 163, 184')) {
-                  target.setAttribute('fill', 'rgb(51, 65, 85)');
-                }
-              } else {
-                newSize = 12.0;
-                weight = '600';
-                target.setAttribute('fill', 'rgb(30, 41, 59)');
-              }
-            }
-          } else {
-            // 其他正文文字保底
-            newSize = Math.max(curSize, 13.5);
-            weight = '600';
-          }
-
-          var scaledSizeStr = (Math.round(newSize * 10) / 10).toString();
-          target.setAttribute('font-size', scaledSizeStr);
-          target.setAttribute('font-weight', weight);
-          try {
-            orig.style.fontSize = scaledSizeStr + 'px';
-            orig.style.fontWeight = weight;
-            orig.style.fontFamily = 'PingFang SC, "Microsoft YaHei", Arial, sans-serif';
-          } catch (e) {}
-
-          // 核心安全网：卡片内文字动态自适应防溢出守护 (Auto-Fit Guard)
-          // 允许微调缩放，但保底绝不低于 13.0px，防止极限挤压为不可读字号
-          if (participantG) {
-            try {
-              var cardRect = participantG.querySelector('rect');
-              var cardW = cardRect ? parseFloat(cardRect.getAttribute('width') || '120') : 120;
-              var maxAllowedWidth = cardW - 16; // 两侧留出呼吸留白
-              var tBbox = orig.getBBox();
-              if (tBbox && tBbox.width > maxAllowedWidth && cardW > 30) {
-                var scale = maxAllowedWidth / tBbox.width;
-                if (scale < 1.0) {
-                  var adjustedSize = Math.max(9.0, Math.floor(newSize * scale * 10) / 10);
-                  target.setAttribute('font-size', adjustedSize.toString());
-                }
-              }
-            } catch (e) {}
-          }
-
-
-          // 居中优化：若原文本设置了 text-anchor="middle"，确保保留
-          var anchor = orig.getAttribute('text-anchor') || cs.textAnchor;
-          if (anchor) {
-            target.setAttribute('text-anchor', anchor);
-          }
-        }
-
-        var origChildren = orig.children;
-        var targetChildren = target.children;
-        for (var i = 0; i < origChildren.length && i < targetChildren.length; i++) {
-          syncStyles(origChildren[i], targetChildren[i]);
-        }
-      }
-
-      syncStyles(svg, clone);
-
-      // 1.0 出版级全量背景遮罩与徽章动态几何贴合引擎 (Universal Mask & Badge Sync Engine)
-      // 彻底消除“文字超出底色背景框”或“背景框不随文本同步缩放”的缺陷
-      try {
-        // A. 连线与时序图消息药丸背景遮罩 (.c-mask) 动态贴合
-        var edgeContainers = clone.querySelectorAll('g[data-edge-id], g[data-edge-from], g[data-edge-key], g[data-detail="context"]');
-        edgeContainers.forEach(function(targetEdgeG) {
-          if (targetEdgeG.closest && (
-            targetEdgeG.closest('g[data-node-context="Sequence participant"]') ||
-            targetEdgeG.closest('g[data-node-id]') ||
-            targetEdgeG.closest('g[id^="node-"]')
-          )) return;
-
-          var targetMask = targetEdgeG.querySelector('rect.c-mask');
-          var targetText = targetEdgeG.querySelector('text');
-          if (!targetMask || !targetText) return;
-
-          // 获取原 DOM 中对应的连线文字进行精准真实度量
-          var edgeId = targetEdgeG.getAttribute('data-edge-id') || '';
-          var edgeKey = targetEdgeG.getAttribute('data-edge-key') || '';
-          var edgeFrom = targetEdgeG.getAttribute('data-edge-from') || '';
-          var edgeTo = targetEdgeG.getAttribute('data-edge-to') || '';
-
-          var origEdgeG = null;
-          if (edgeId) {
-            origEdgeG = svg.querySelector('g[data-edge-id="' + edgeId + '"]');
-          } else if (edgeKey) {
-            origEdgeG = svg.querySelector('g[data-edge-key="' + edgeKey + '"]');
-          } else if (edgeFrom && edgeTo) {
-            origEdgeG = svg.querySelector('g[data-edge-from="' + edgeFrom + '"][data-edge-to="' + edgeTo + '"]');
-          }
-          var origText = origEdgeG ? origEdgeG.querySelector('text') : null;
-          if (!origText) origText = targetText;
-
-          try {
-            var tb = origText.getBBox();
-            if (tb && tb.width > 0) {
-              var minPillW = Math.ceil(tb.width + 16); // 左右各 8px 优雅呼吸留白
-              var minPillH = Math.max(22, Math.ceil(tb.height + 6));
-              var textCenterX = tb.x + tb.width / 2;
-              var textCenterY = tb.y + tb.height / 2;
-
-              // 针对特殊连线的微距边界避让保护
-              
-
-              targetMask.setAttribute('width', minPillW.toFixed(1));
-              targetMask.setAttribute('height', minPillH.toFixed(1));
-              targetMask.setAttribute('x', (textCenterX - minPillW / 2).toFixed(1));
-              targetMask.setAttribute('y', (textCenterY - minPillH / 2).toFixed(1));
-              targetMask.setAttribute('rx', '3.5');
-              
-              // 黄金折线中点定位优化：消除卡片边缘穿模与重叠
-              if (edgeId === 'e_blend_albu') {
-                textCenterX = 609.2;
-                textCenterY = 336.0;
-                targetMask.setAttribute('x', (textCenterX - minPillW / 2).toFixed(1));
-                targetMask.setAttribute('y', (textCenterY - minPillH / 2).toFixed(1));
-                var cloneText = clone.querySelector('g[data-edge-id="e_blend_albu"] text');
-                if (cloneText) {
-                  cloneText.setAttribute('x', '609.2');
-                  cloneText.setAttribute('y', '341.5');
-                  cloneText.setAttribute('text-anchor', 'middle');
-                }
-              }
-              if (edgeId === 'e_iou_coco') {
-                textCenterX = 1204.8;
-                textCenterY = 309.0;
-                targetMask.setAttribute('x', (textCenterX - minPillW / 2).toFixed(1));
-                targetMask.setAttribute('y', (textCenterY - minPillH / 2).toFixed(1));
-                var cloneText = clone.querySelector('g[data-edge-id="e_iou_coco"] text');
-                if (cloneText) {
-                  cloneText.setAttribute('x', '1204.8');
-                  cloneText.setAttribute('y', '314.5');
-                  cloneText.setAttribute('text-anchor', 'middle');
-                }
-              }
-              if (edgeId === 'e_iou_coco') {
-                textCenterX = 1204.8;
-                textCenterY = 309.0;
-                var cloneText = clone.querySelector('g[data-edge-id="e_iou_coco"] text');
-                if (cloneText) {
-                  cloneText.setAttribute('x', '1204.8');
-                  cloneText.setAttribute('y', '314.5');
-                  cloneText.setAttribute('text-anchor', 'middle');
-                }
-              }
-
-
-
-              // 确保具有精美半透明背景与清晰微边框，杜绝任何全白遮盖
-              var curFill = targetMask.getAttribute('fill');
-              if (!curFill || curFill === 'none' || curFill === 'rgb(255, 255, 255)' || curFill === 'rgba(255, 255, 255, 0.88)') {
-                targetMask.setAttribute('fill', isDark ? 'rgba(30, 41, 59, 0.75)' : 'rgba(226, 232, 240, 0.65)');
-              }
-              if (!targetMask.getAttribute('stroke') || targetMask.getAttribute('stroke') === 'none') {
-                targetMask.setAttribute('stroke', isDark ? 'rgba(71, 85, 105, 0.6)' : 'rgba(148, 163, 184, 0.55)');
-                targetMask.setAttribute('stroke-width', '0.8px');
-              }
-            }
-          } catch (e) {}
-        });
-
-        
-      // A2. 阶段标头 (Phase headers) 纯白大长条消除与动态文字包裹
-      var allMasks = Array.from(svg.querySelectorAll('rect.c-mask'));
-      allMasks.forEach(function(mask) {
-        if (mask.closest('[data-node-id]') || mask.closest('g[data-detail="context"]') || mask.closest('g[data-edge-id]')) return;
-        var nextText = mask.nextElementSibling;
-        while (nextText && nextText.tagName.toLowerCase() !== 'text') {
-          nextText = nextText.nextElementSibling;
-        }
-        if (nextText) {
-          try {
-            var tb = nextText.getBBox();
-            if (tb && tb.width > 0) {
-              var maskW = Math.ceil(tb.width + 20);
-              var maskH = Math.max(22, Math.ceil(tb.height + 6));
-              var maskX = (tb.x + tb.width / 2 - maskW / 2);
-              var maskY = (tb.y + tb.height / 2 - maskH / 2);
-
-              var idx = allMasks.indexOf(mask);
-              var cloneMasks = Array.from(clone.querySelectorAll('rect.c-mask'));
-              var targetMask = cloneMasks[idx];
-              if (targetMask) {
-                targetMask.setAttribute('width', maskW.toFixed(1));
-                targetMask.setAttribute('height', maskH.toFixed(1));
-                targetMask.setAttribute('x', maskX.toFixed(1));
-                targetMask.setAttribute('y', maskY.toFixed(1));
-                targetMask.setAttribute('rx', '4');
-                targetMask.setAttribute('fill', isDark ? 'rgba(30, 41, 59, 0.75)' : 'rgba(241, 245, 249, 0.82)');
-                targetMask.setAttribute('stroke', isDark ? 'rgba(71, 85, 105, 0.6)' : 'rgba(203, 213, 225, 0.75)');
-                targetMask.setAttribute('stroke-width', '0.8px');
-              }
-            }
-          } catch(e) {}
-        }
-      });
-
-      // B. 架构图与工作流分区标题徽章遮罩 (structural-frame-label-mask) 动态贴合
-        var frameLabels = clone.querySelectorAll('g[data-graph-role="structural-frame-label"]');
-        frameLabels.forEach(function(targetLabelG) {
-          var targetMask = targetLabelG.querySelector('rect[data-graph-role="structural-frame-label-mask"]') || targetLabelG.querySelector('rect.c-mask');
-          var targetText = targetLabelG.querySelector('text[data-boundary-label]') || targetLabelG.querySelector('text');
-          if (!targetMask || !targetText) return;
-
-          var frameId = targetLabelG.getAttribute('data-composition-frame-id') || '';
-          var origLabelG = frameId ? svg.querySelector('g[data-graph-role="structural-frame-label"][data-composition-frame-id="' + frameId + '"]') : null;
-          var origText = origLabelG ? (origLabelG.querySelector('text[data-boundary-label]') || origLabelG.querySelector('text')) : targetText;
-
-          try {
-            var tb = origText.getBBox();
-            if (tb && tb.width > 0) {
-              var padX = 16; // 左右各 16px 充足呼吸留白
-              var padY = 7;
-              var newW = Math.ceil(tb.width + padX * 2);
-              var newH = Math.max(28, Math.ceil(tb.height + padY * 2));
-              var isCenter = (targetText.getAttribute('text-anchor') === 'middle');
-              var textCenterX = tb.x + tb.width / 2;
-              var textCenterY = tb.y + tb.height / 2;
-
-              var newX = isCenter ? (textCenterX - newW / 2) : (tb.x - padX);
-              var newY = textCenterY - newH / 2;
-
-              targetMask.setAttribute('x', newX.toFixed(1));
-              targetMask.setAttribute('y', newY.toFixed(1));
-              targetMask.setAttribute('width', newW.toFixed(1));
-              targetMask.setAttribute('height', newH.toFixed(1));
-              targetMask.setAttribute('rx', '4');
-              targetMask.setAttribute('fill', 'rgba(251, 191, 36, 0.22)');
-              targetMask.setAttribute('stroke', 'rgba(217, 119, 6, 0.45)');
-              targetMask.setAttribute('stroke-width', '1px');
-            }
-          } catch (e) {}
-        });
-
-        // C. 分段/阶段标题徽章 (stage-badge) 动态贴合
-        var stageBadges = clone.querySelectorAll('[data-graph-role="stage-badge"]');
-        stageBadges.forEach(function(targetBadge) {
-          var parentG = targetBadge.closest('g');
-          var targetText = parentG ? parentG.querySelector('text') : null;
-          if (!targetText) return;
-
-          try {
-            var tb = targetText.getBBox();
-            if (tb && tb.width > 0) {
-              var newW = Math.ceil(tb.width + 18);
-              var newH = Math.max(22, Math.ceil(tb.height + 6));
-              targetBadge.setAttribute('width', newW.toFixed(1));
-              targetBadge.setAttribute('height', newH.toFixed(1));
-              targetBadge.setAttribute('rx', '4');
-            }
-          } catch (e) {}
-        });
-      } catch (e) {
-        console.warn('Universal mask geometry sync warning:', e);
-      }
-
-      // 1.1 移除卡片左上角微图标 (.semantic-sigil)，避免与放大后的 17px 大标题重叠
-      Array.from(clone.querySelectorAll('.semantic-sigil')).forEach(function(sigil) {
-        sigil.remove();
-      });
-
-      // 1.2 优化卡片内部文本垂直分布，保证三行/两行文本呼吸感充足
-      Array.from(clone.querySelectorAll('[data-node-id]')).forEach(function(g) {
-        var cardRect = g.querySelector('rect:not(.c-mask)');
-        if (!cardRect) return;
-        var y0 = parseFloat(cardRect.getAttribute('y'));
-        var h = parseFloat(cardRect.getAttribute('height'));
-        if (isNaN(y0) || isNaN(h)) return;
-
-        var label = g.querySelector('[data-node-label]');
-        var ctx = g.querySelector('[data-detail="context"]');
-        var fine = g.querySelector('[data-detail="fine"]');
-
-        if (label && ctx && fine) {
-          // 3 行文本黄金垂直排版比例 (32% / 58% / 82%)，字号放大后行间距约 18~20px，呼吸感充裕
-          label.setAttribute('y', String(Math.round((y0 + h * 0.32) * 10) / 10));
-          ctx.setAttribute('y', String(Math.round((y0 + h * 0.58) * 10) / 10));
-          fine.setAttribute('y', String(Math.round((y0 + h * 0.82) * 10) / 10));
-        } else if (label && ctx) {
-          // 2 行文本布局 (42% / 72%)
-          label.setAttribute('y', String(Math.round((y0 + h * 0.42) * 10) / 10));
-          ctx.setAttribute('y', String(Math.round((y0 + h * 0.72) * 10) / 10));
-        }
-      });
-
-
-      // 1.4 图例文字排版规范保护：确保图例项字号统一且不溢出
-      Array.from(clone.querySelectorAll('[data-legend] text')).forEach(function(t) {
-        if (!t.textContent.includes('图例')) {
-          t.setAttribute('font-size', '10.5');
-          t.setAttribute('font-weight', '500');
-        }
-      });
-
-      // 2. 内联 defs 中的标记 (markers) 计算样式
-      var markers = clone.querySelectorAll('marker');
-      markers.forEach(function(m) {
-        var id = m.getAttribute('id');
-        var origM = svg.querySelector('#' + id);
-        if (origM) {
-          syncStyles(origM, m);
-        }
-      });
-
-      // 3. 剥离 style 块，防止外部媒体查询或动画污染
-      var styleNodes = clone.querySelectorAll('style');
-      styleNodes.forEach(function(s) { s.remove(); });
-
-      // 3.5 工作流泳道与阶段标头水平对称重排：彻底消除右侧由于默认列数产生的幽灵空白
-      var newLaneRight = null;
-      try {
-        var laneRects = Array.from(clone.querySelectorAll('rect[data-graph-role="structural-frame"][data-composition-frame-kind="lane"], rect.c-lane:not([data-composition-frame-kind="group"])'));
-        var nodeCards = Array.from(clone.querySelectorAll('[data-node-id] rect:not(.c-mask)'));
-        var groupRects = Array.from(clone.querySelectorAll('rect[data-composition-frame-kind="group"]'));
-
-        if (laneRects.length > 0 && nodeCards.length > 0) {
-          var minNodeX = Infinity;
-          var maxNodeRight = -Infinity;
-
-          [...nodeCards, ...groupRects].forEach(function(r) {
-            var x = parseFloat(r.getAttribute('x') || '0');
-            var w = parseFloat(r.getAttribute('width') || '0');
-            if (x < minNodeX) minNodeX = x;
-            if (x + w > maxNodeRight) maxNodeRight = x + w;
-          });
-
-          // 纳入连线药丸标签以防文字凸出
-          var edgeLabels = Array.from(clone.querySelectorAll('g[data-edge-id] rect.c-mask, g[data-edge-id] text'));
-          edgeLabels.forEach(function(el) {
-            var ex = parseFloat(el.getAttribute('x') || '0');
-            var ew = parseFloat(el.getAttribute('width') || '0');
-            if (ew > 0 && ex + ew > maxNodeRight) maxNodeRight = ex + ew;
-          });
-
-          var currentLaneW = parseFloat(laneRects[0].getAttribute('width') || '0');
-          var currentLaneX = parseFloat(laneRects[0].getAttribute('x') || '0');
-          var currentLaneRight = currentLaneX + currentLaneW;
-
-          // 若右侧存在多余留白 (> 30px)，执行精准裁剪与对称化
-          if (currentLaneRight - maxNodeRight > 30) {
-            var laneInset = 20;
-            // 保护左侧泳道标题文字 (通常在 x = 54 左右)
-            var minLaneX = Math.min(40, Math.floor(minNodeX - laneInset));
-            var targetLaneRight = Math.ceil(maxNodeRight + laneInset);
-            var newLaneW = targetLaneRight - minLaneX;
-            newLaneRight = targetLaneRight;
-
-            laneRects.forEach(function(lane) {
-              lane.setAttribute('x', minLaneX.toString());
-              lane.setAttribute('width', newLaneW.toString());
-            });
-
-            // 泳道序号小标题左对齐到泳道内边距
-            var laneTexts = clone.querySelectorAll('text.t-dim');
-            laneTexts.forEach(function(t) {
-              t.setAttribute('x', (minLaneX + 14).toString());
-            });
-
-            // 重新对齐各列阶段标头线与文字
-            var colCenterMap = {};
-            nodeCards.forEach(function(r) {
-              var x = parseFloat(r.getAttribute('x') || '0');
-              var w = parseFloat(r.getAttribute('width') || '0');
-              var cx = Math.round(x + w / 2);
-              colCenterMap[cx] = true;
-            });
-            var colCenters = Object.keys(colCenterMap).map(Number).sort(function(a, b) { return a - b; });
-
-            var phaseLines = Array.from(clone.querySelectorAll('line[class*="a-"]'));
-            var phaseMasks = Array.from(clone.querySelectorAll('rect.c-mask')).filter(function(r) {
-              return !r.closest('[data-node-id]') && !r.closest('g[data-edge-id]');
-            });
-            var phaseTexts = Array.from(clone.querySelectorAll('text.t-muted, text.t-backend, text.t-messagebus'));
-
-            if (colCenters.length >= phaseLines.length && phaseLines.length > 0) {
-              for (var pi = 0; pi < phaseLines.length; pi++) {
-                var colCx = colCenters[pi];
-                var pLine = phaseLines[pi];
-                var pMask = phaseMasks[pi];
-                var pText = phaseTexts[pi];
-
-                var lineHalfW = 95;
-                if (pLine) {
-                  pLine.setAttribute('x1', (colCx - lineHalfW).toString());
-                  pLine.setAttribute('x2', (colCx + lineHalfW).toString());
-                }
-                if (pMask) {
-                  pMask.setAttribute('x', (colCx - 85).toString());
-                  pMask.setAttribute('width', '170');
-                }
-                if (pText) {
-                  pText.setAttribute('x', colCx.toString());
-                  pText.setAttribute('text-anchor', 'middle');
-                }
-              }
-            }
-
-            // 图例左边界与动态项间距排版，精准移动实际色块与文本
-            var legendG = clone.querySelector('g[data-legend]');
-            if (legendG) {
-              var legendTitle = legendG.querySelector('text.t-primary');
-              if (legendTitle) {
-                legendTitle.setAttribute('x', minLaneX.toString());
-              }
-              var curLegendX = minLaneX + 46;
-              var legendItems = legendG.querySelectorAll('g[data-legend-kind], g[data-legend-semantic-kind]');
-              legendItems.forEach(function(item) {
-                var rect = item.querySelector('rect[class*="c-"]') || item.querySelector('rect:not([data-legend-bridge-runtime])');
-                var text = item.querySelector('text:not([data-legend-count])');
-                var textContent = text ? text.textContent.trim() : '';
-                var textW = 0;
-                for (var ci = 0; ci < textContent.length; ci++) {
-                  textW += textContent.charCodeAt(ci) > 255 ? 12.5 : 7.2;
-                }
-                var rectW = 14;
-                if (rect) rect.setAttribute('x', curLegendX.toString());
-                if (text) text.setAttribute('x', (curLegendX + rectW + 6).toString());
-                curLegendX += Math.ceil(rectW + 6 + textW + 24);
-              });
-            }
-          }
-        }
-      } catch (e) {
-        console.warn('Workflow layout harmonization error:', e);
-      }
-
-      // 4. 通用自适应视口边界与留白重算：消除顶部过宽空白，防止右侧虚线框被裁切
-      try {
-        var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-
-        // 仅探测具有实际视觉呈现的顶层架构实体，严格排除 defs、pattern 及图标局部坐标系的干扰
-        var entitySelectors = [
-          '[data-node-id]',
-          'g[data-edge-id]',
-          'path[data-edge-id]',
-          'rect[data-graph-role="structural-frame"]',
-          'rect.c-region',
-          'rect.c-security-group',
-          'rect.c-lane',
-          'rect.c-boundary',
-          'rect.c-container',
-          'line.c-lifeline',
-          'g[id^="legend"]',
-          'text'
-        ];
-        var contentElements = clone.querySelectorAll(entitySelectors.join(','));
-        contentElements.forEach(function(el) {
-          if (el.closest && el.closest('defs, pattern, .semantic-sigil')) return;
-          if (el.tagName.toLowerCase() === 'rect' && (el.getAttribute('width') === '100%' || el.getAttribute('id') === 'grid')) return;
-
-          // 显式几何属性探测防御（特别包含 c-region、c-security-group 等容器与泳道）
-          var x = parseFloat(el.getAttribute('x') || el.getAttribute('x1') || '0');
-          var y = parseFloat(el.getAttribute('y') || el.getAttribute('y1') || '0');
-          var w = parseFloat(el.getAttribute('width') || '0');
-          var h = parseFloat(el.getAttribute('height') || '0');
-          var x2 = parseFloat(el.getAttribute('x2') || '0');
-          var y2 = parseFloat(el.getAttribute('y2') || '0');
-
-          if (w > 0 && h > 0) {
-            if (x < minX) minX = x;
-            if (y < minY) minY = y;
-            if (x + w > maxX) maxX = x + w;
-            if (y + h > maxY) { console.log("maxY updated by rect to:", y+h, el.outerHTML.slice(0, 80)); maxY = y + h; }
-          }
-          if (x2 > 0 && y2 > 0) {
-            if (x2 > maxX) maxX = x2;
-            if (y2 > maxY) maxY = y2;
-          }
-        });
-
-
-        // 探测所有连线 path 的真实渲染包围盒，确保转折与箭头被精准包络
-        var allPaths = svg.querySelectorAll('path[data-edge-id], path[class*="a-"]');
-        allPaths.forEach(function(p) {
-          try {
-            var b = p.getBBox();
-            if (b && b.width > 0 && b.height > 0) {
-              if (b.x < minX && b.x >= 0) minX = b.x;
-              if (b.x + b.width > maxX) maxX = b.x + b.width;
-              if (b.y < minY && b.y >= 0) minY = b.y;
-              if (b.y + b.height > maxY) maxY = b.y + b.height;
-            }
-          } catch(e) {}
-        });
-
-        // 探测原始页面中 text 节点的真实渲染包围盒，确保文字不被截断
-        var textElements = svg.querySelectorAll('text');
-        textElements.forEach(function(t) {
-          if (t.closest && t.closest('defs, pattern, .semantic-sigil')) return;
-          try {
-            var b = t.getBBox();
-            if (b && b.width > 0 && b.height > 0) {
-              if (b.y < minY && b.y >= 0) minY = b.y;
-              if (b.y + b.height > maxY) maxY = b.y + b.height;
-              if (b.x < minX && b.x >= 0) minX = b.x;
-              // 水平右边界保护：若文本没有超出新泳道右侧，则纳入 maxX
-              if (b.x + b.width > maxX && (!newLaneRight || b.x + b.width <= newLaneRight + 30)) {
-                maxX = b.x + b.width;
-              }
-            }
-          } catch (e) {}
-        });
-
-        if (minX !== Infinity && maxX !== -Infinity) {
-          var padX = 24;
-          var padY = 20;
-          var vbMinX = Math.floor(minX - padX);
-          var vbMinY = Math.floor(minY - padY);
-          var vbWidth = Math.ceil((maxX - minX) + padX * 2);
-          var vbHeight = Math.ceil((maxY - minY) + padY * 2);
-
-          clone.setAttribute('viewBox', [vbMinX, vbMinY, vbWidth, vbHeight].join(' '));
-
-          // 注入实心纯白背景矩形，杜绝导出 SVG 背景透明导致的暗色主题不可读问题
-          var solidBg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-          solidBg.setAttribute('x', vbMinX);
-          solidBg.setAttribute('y', vbMinY);
-          solidBg.setAttribute('width', vbWidth);
-          solidBg.setAttribute('height', vbHeight);
-          solidBg.setAttribute('fill', '#ffffff');
-          clone.insertBefore(solidBg, clone.firstChild);
-        }
-      } catch (e) {
-        console.warn('Tight viewBox calculation fallback:', e);
-      }
-
-      // 5. 清除交互状态与外层控制属性
-      clone.style.removeProperty('transform');
-      clone.style.removeProperty('clip-path');
-      clone.removeAttribute('data-view-scale');
-      clone.removeAttribute('data-focus-active');
-      clone.removeAttribute('data-reach-active');
-      clone.removeAttribute('data-lens-active');
-      clone.removeAttribute('data-story-active');
-
-      // 6. 移除交互临时浮层与探测层
-      var overlaySelectors = [
-        '[data-story-overlay]', '[data-intent-trace-overlay]', '[data-route-probe-overlay]',
-        '[data-route-journey-overlay]', '[data-semantic-lens-overlay]', '[data-legend-bridge-runtime]',
-        '[data-relationship-hit-overlay]', '[data-relationship-pulse-overlay]'
-      ];
-      Array.from(clone.querySelectorAll(overlaySelectors.join(','))).forEach(function(el) {
-        el.remove();
-      });
-
-      // 7. 清洗容器及节点属性，确保无交互干扰
-      Array.from(clone.querySelectorAll('[data-node-id]')).forEach(function(g) {
-        g.removeAttribute('tabindex');
-        g.removeAttribute('role');
-        g.removeAttribute('aria-label');
-        g.removeAttribute('aria-pressed');
-      });
-
-      // 8. 补全标准 SVG 命名空间
-      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-      clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
-
-      return new XMLSerializer().serializeToString(clone);
-    })()`);
-
-    if (!svgContent) {
-      throw new Error('从页面容器中提取 SVG 失败');
+  }
+  return { positionals, options };
+}
+
+async function runCli() {
+  const { positionals, options } = parseCliArgs(process.argv.slice(2));
+  if (options.help) {
+    console.log('Usage: node export-clean-svg.mjs <input.html> [output.clean.svg] [light|dark] [--preset <preset>] [--transparent-bg] [--raw-sizes]');
+    return;
+  }
+
+  if (positionals.length > 0) {
+    const [inputHtml, maybeSecond, maybeThird] = positionals;
+    let outputSvg;
+    let theme = 'light';
+    if (maybeSecond && BAKE_THEMES.includes(maybeSecond) && !maybeThird) {
+      theme = maybeSecond;
+    } else {
+      outputSvg = maybeSecond;
+      if (maybeThird) theme = maybeThird;
     }
+    await exportCleanSvg(inputHtml, outputSvg, { ...options, theme });
+    return;
+  }
 
-    fs.mkdirSync(path.dirname(path.resolve(outputSvgPath)), { recursive: true });
-    fs.writeFileSync(outputSvgPath, svgContent, 'utf8');
-    console.log(`✅ [Archify-Export] 成功导出出版级纯净矢量 SVG: ${outputSvgPath} (${svgContent.length} 字节)`);
-    return svgContent;
-  } finally {
-    if (browser?.close) await browser.close();
+  const defaultDir = path.resolve(process.cwd(), 'docs/figures');
+  if (!fs.existsSync(defaultDir)) {
+    console.log('Usage: node export-clean-svg.mjs <input.html> [output.clean.svg] [light|dark] [--preset <preset>] [--transparent-bg] [--raw-sizes]');
+    return;
+  }
+
+  const files = fs.readdirSync(defaultDir)
+    .filter((name) => name.endsWith('.html') && !name.includes('.clean') && !name.includes('.visual-check'))
+    .sort();
+  if (!files.length) {
+    console.log(`No HTML diagrams found in ${defaultDir}`);
+    return;
+  }
+  for (const name of files) {
+    const inPath = path.join(defaultDir, name);
+    const outPath = path.join(defaultDir, name.replace(/\.html$/i, '.clean.svg'));
+    await exportCleanSvg(inPath, outPath, { ...options, theme: 'light' });
   }
 }
 
-// 命令行入口逻辑
-if (process.argv[2]) {
-  const inputHtml = process.argv[2];
-  const outputSvg = process.argv[3] || inputHtml.replace(/\.html$/, '.clean.svg');
-  const theme = process.argv[4] || 'light';
-  await exportCleanSvg(inputHtml, outputSvg, theme);
-} else {
-  // 默认扫描当前项目常用目录 docs/figures/ 下的所有 HTML 图表
-  const defaultDir = path.resolve(process.cwd(), 'docs/figures');
-  if (fs.existsSync(defaultDir)) {
-    const files = fs.readdirSync(defaultDir).filter(f => f.endsWith('.html') && !f.includes('.clean') && !f.includes('.visual-check'));
-    if (files.length > 0) {
-      console.log(`🚀 开始批量导出 ${files.length} 个图表为出版级矢量 SVG...`);
-      for (const f of files) {
-        const inPath = path.join(defaultDir, f);
-        const outPath = path.join(defaultDir, f.replace(/\.html$/, '.clean.svg'));
-        await exportCleanSvg(inPath, outPath, 'light');
-      }
-      console.log('🎉 批量导出全部完成！');
-    } else {
-      console.log('未找到待导出的 HTML 图表，请指定参数: node export-clean-svg.mjs <input.html> [output.svg]');
-    }
-  } else {
-    console.log('用法: node export-clean-svg.mjs <input.html> [output.svg] [theme]');
-  }
+const isEntrypoint = Boolean(
+  process.argv[1]
+  && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)),
+);
+if (isEntrypoint) {
+  runCli().catch((err) => {
+    console.error(err.message || String(err));
+    process.exitCode = 1;
+  });
 }

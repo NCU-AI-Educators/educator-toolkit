@@ -26,7 +26,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "title"
+        "title",
+        "output"
       ],
       "properties": {
         "title": {
@@ -36,17 +37,24 @@
         "locale": {
           "$ref": "common.schema.json#/$defs/locale"
         },
+        "translations": {
+          "$ref": "common.schema.json#/$defs/translations"
+        },
         "subtitle": {
           "type": "string"
         },
         "output": {
-          "type": "string"
+          "$ref": "common.schema.json#/$defs/portableOutputPath"
         },
         "animation": {
           "enum": [
             "trace",
             "none"
           ]
+        },
+        "feedback_links": {
+          "type": "boolean",
+          "description": "false hides the page footer with feedback and GitHub star links."
         },
         "visual_preset": {
           "enum": [
@@ -62,6 +70,10 @@
             "showcase"
           ]
         },
+        "parentHref": { "$ref": "common.schema.json#/$defs/parentHref" },
+        "repository": {
+          "$ref": "common.schema.json#/$defs/repository"
+        },
         "views": {
           "$ref": "common.schema.json#/$defs/guidedViews"
         },
@@ -69,37 +81,18 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "title": {
-              "$ref": "common.schema.json#/$defs/legendTitle"
-            },
-            "mode": {
-              "$ref": "common.schema.json#/$defs/legendMode"
-            },
+            "mode": { "$ref": "common.schema.json#/$defs/legendMode" },
             "entries": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "frontend": {
-                  "$ref": "common.schema.json#/$defs/legendEntry"
-                },
-                "backend": {
-                  "$ref": "common.schema.json#/$defs/legendEntry"
-                },
-                "database": {
-                  "$ref": "common.schema.json#/$defs/legendEntry"
-                },
-                "cloud": {
-                  "$ref": "common.schema.json#/$defs/legendEntry"
-                },
-                "security": {
-                  "$ref": "common.schema.json#/$defs/legendEntry"
-                },
-                "messagebus": {
-                  "$ref": "common.schema.json#/$defs/legendEntry"
-                },
-                "external": {
-                  "$ref": "common.schema.json#/$defs/legendEntry"
-                }
+                "frontend": { "$ref": "common.schema.json#/$defs/legendEntry" },
+                "backend": { "$ref": "common.schema.json#/$defs/legendEntry" },
+                "database": { "$ref": "common.schema.json#/$defs/legendEntry" },
+                "cloud": { "$ref": "common.schema.json#/$defs/legendEntry" },
+                "security": { "$ref": "common.schema.json#/$defs/legendEntry" },
+                "messagebus": { "$ref": "common.schema.json#/$defs/legendEntry" },
+                "external": { "$ref": "common.schema.json#/$defs/legendEntry" }
               }
             }
           }
@@ -109,7 +102,7 @@
           "prefixItems": [
             {
               "type": "number",
-              "minimum": 400
+              "minimum": 700
             },
             {
               "type": "number",
@@ -119,17 +112,6 @@
           "items": false,
           "minItems": 2,
           "maxItems": 2
-        },
-        "columns": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 6
-        },
-        "layout": {
-          "enum": [
-            "compact",
-            "standard"
-          ]
         }
       }
     },
@@ -144,6 +126,8 @@
           "label"
         ],
         "properties": {
+          "change": { "$ref": "common.schema.json#/$defs/changeStatus" },
+          "emphasis": { "$ref": "common.schema.json#/$defs/emphasis" },
           "id": {
             "$ref": "common.schema.json#/$defs/id"
           },
@@ -213,6 +197,8 @@
           "toCol"
         ],
         "properties": {
+          "change": { "$ref": "common.schema.json#/$defs/changeStatus" },
+          "emphasis": { "$ref": "common.schema.json#/$defs/emphasis" },
           "id": {
             "$ref": "common.schema.json#/$defs/id"
           },
@@ -296,6 +282,8 @@
           "label"
         ],
         "properties": {
+          "change": { "$ref": "common.schema.json#/$defs/changeStatus" },
+          "emphasis": { "$ref": "common.schema.json#/$defs/emphasis" },
           "id": {
             "$ref": "common.schema.json#/$defs/id"
           },
@@ -314,14 +302,21 @@
             "type": "string",
             "minLength": 1
           },
+          "explanation": { "type": "string", "minLength": 1, "maxLength": 1200 },
           "sublabel": {
             "type": "string"
           },
           "tag": {
             "type": "string"
           },
+          "icon": { "$ref": "common.schema.json#/$defs/nodeIcon" },
           "brand": {
             "$ref": "common.schema.json#/$defs/brandMark"
+          },
+          "drilldowns": { "$ref": "common.schema.json#/$defs/drilldowns" },
+          "href": { "$ref": "common.schema.json#/$defs/nodeHrefSugar" },
+          "sources": {
+            "$ref": "common.schema.json#/$defs/sourceReferences"
           },
           "width": {
             "type": "number",
@@ -347,6 +342,8 @@
           "to"
         ],
         "properties": {
+          "change": { "$ref": "common.schema.json#/$defs/changeStatus" },
+          "emphasis": { "$ref": "common.schema.json#/$defs/emphasis" },
           "id": {
             "$ref": "common.schema.json#/$defs/id"
           },
