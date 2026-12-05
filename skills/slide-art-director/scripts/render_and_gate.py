@@ -35,6 +35,11 @@ JARGON_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"账实直连|账实回写"), "「账实直连/回写」偏压缩黑话，请改用「账务回写」或「结果回写 WMS」"),
     (re.compile(r"回环重"), "「回环重」偏电报体，请改用「回环开销大」"),
     (re.compile(r"纯体素锯齿"), "「纯体素锯齿」偏截肢压缩，请改用「纯体素边界锯齿大」"),
+    (re.compile(r"双模统一|双模一套|双模部署"), "「双模」易与双模态感知混淆，请改用「离线专网与门户集成兼容」或「两类部署环境」"),
+    (re.compile(r"拍什么板|现场拍板"), "「拍板」过于口语化，正式评审汇报请改用「前置确认事项」「拟请评审确认」"),
+    (re.compile(r"凭什么签字"), "「凭什么签字」口语且带压迫感，请改用「量化验收指标与复测基准」"),
+    (re.compile(r"绝对安全"), "工程方案慎用「绝对安全」绝对化表述，请改用「主动安全防线」「纵深安全防护」"),
+    (re.compile(r"怎么不飘"), "「不飘」偏口语，正式评审请改用「定位防漂移」「抑制定位漂移」"),
 ]
 
 
@@ -339,12 +344,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--height", type=int, default=720, help="Expected root height in px (0 = use data-height or natural)")
     parser.add_argument("--scale", type=float, default=2.0, help="Playwright device_scale_factor (default: 2.0)")
     parser.add_argument("--selector", default="#capture-target", help="Capture root CSS selector (default: #capture-target)")
-    parser.add_argument("--min-font", type=float, default=12.5, help="Minimum allowed non-SVG font size in px (default: 12.5)")
-    parser.add_argument("--min-body-font", type=float, default=13.5, help="Minimum allowed font size in px for prose/card body blocks >= 18 chars (0 = disabled, default: 13.5)")
+    parser.add_argument("--min-font", type=float, default=14.0, help="Minimum allowed non-SVG font size in px (default: 14.0)")
+    parser.add_argument("--min-body-font", type=float, default=16.0, help="Minimum allowed font size in px for prose/card body blocks >= 18 chars (0 = disabled, default: 16.0)")
     parser.add_argument("--min-svgs", type=int, default=1, help="Minimum visible inline <svg> count (default: 1)")
-    parser.add_argument("--max-hanzi", type=int, default=0, help="Optional hard maximum Hanzi budget for regular slides (0 = disabled, default: 0)")
+    parser.add_argument("--max-hanzi", type=int, default=280, help="Hard maximum Hanzi budget for regular slides (0 = disabled, default: 280)")
     parser.add_argument("--table-max-hanzi", type=int, default=340, help="Hard maximum Hanzi budget for slides marked data-density='table' when --max-hanzi > 0 (default: 340)")
-    parser.add_argument("--warn-hanzi", type=int, default=460, help="Warn when slide Hanzi count exceeds threshold (0 = disabled, default: 460)")
+    parser.add_argument("--warn-hanzi", type=int, default=240, help="Warn when slide Hanzi count exceeds threshold (0 = disabled, default: 240)")
     parser.add_argument("--no-check-copy", action="store_true", help="Disable coined-abbreviation and Hanzi density copy scan")
     parser.add_argument("--strict-copy", action="store_true", help="Fail gate if coined-abbreviation copy jargon is detected")
     parser.add_argument("--omit-background", action="store_true", help="Capture transparent PNG background")
