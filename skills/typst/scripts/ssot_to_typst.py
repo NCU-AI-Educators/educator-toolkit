@@ -46,7 +46,8 @@ TYPST_MATH_BUILTINS = {
     "Kappa", "Lambda", "Mu", "Nu", "Xi", "Omicron", "Pi", "Rho", "Sigma", "Tau",
     "Upsilon", "Phi", "Chi", "Psi", "Omega",
     "underbrace", "overbrace", "underbracket", "overbracket",
-    "forall", "exists", "scripts", "prime", "limits", "degree", "circle"
+    "forall", "exists", "scripts", "prime", "limits", "degree", "circle",
+    "mat", "delim", "cases", "frac", "none", "display"
 }
 
 def render_diagram_via_kroki(source: str, diagram_type: str, output_dir: str) -> str:
@@ -145,6 +146,47 @@ def convert_latex_math_to_typst(math_content: str) -> str:
 
     # 清除 LaTeX 字号修饰宏（如 \Large, \large, \Huge, \small 等，Typst 数学环境中不适用）
     raw = re.sub(r'\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)\s*', '', raw)
+    raw = re.sub(r'\\[bB]igg?[lrm]?(?![a-zA-Z])', '', raw)
+
+    raw = re.sub(r'\\text\{([^}]+)\}', lambda m: '"' + m.group(1).strip().replace('\\"', '"').replace('"', '\\"') + '"', raw)
+    raw = re.sub(r'\\mathrm\{([^}]+)\}', lambda m: '"' + m.group(1).strip().replace('\\"', '"').replace('"', '\\"') + '"', raw)
+
+    def _quote_commas_outside_quotes(seg: str) -> str:
+        parts = re.split(r'(?<!\\)"', seg)
+        for idx in range(0, len(parts), 2):
+            parts[idx] = parts[idx].replace(',', '","')
+        return '"'.join(parts)
+
+    mat_delims = {
+        'bmatrix': '"["',
+        'pmatrix': '"("',
+        'Bmatrix': '"{"',
+        'vmatrix': '"|"',
+        'Vmatrix': '"||"',
+        'matrix': '#none',
+    }
+    def _repl_matrix(m):
+        env = m.group(1)
+        body = m.group(2).strip()
+        rows = [r.strip() for r in re.split(r'\\\\', body) if r.strip()]
+        typ_rows = []
+        for r in rows:
+            cols = [_quote_commas_outside_quotes(c.strip()) for c in r.split('&')]
+            typ_rows.append(', '.join(cols))
+        return f"mat(delim: {mat_delims[env]}, {'; '.join(typ_rows)})"
+
+    raw = re.sub(
+        r'\\begin\{(bmatrix|pmatrix|Bmatrix|vmatrix|Vmatrix|matrix)\}([\s\S]*?)\\end\{\1\}',
+        _repl_matrix,
+        raw,
+    )
+
+    def _repl_cases(m):
+        body = m.group(1).strip()
+        rows = [_quote_commas_outside_quotes(r.strip()) for r in re.split(r'\\\\', body) if r.strip()]
+        return f"cases({', '.join(rows)})"
+
+    raw = re.sub(r'\\begin\{cases\}([\s\S]*?)\\end\{cases\}', _repl_cases, raw)
 
     # 处理多行对齐环境 (aligned, align, split) 与换行符 \\ -> \
     raw = re.sub(r'\\begin\{(?:aligned|align\*?|split)\}', '', raw)
@@ -152,9 +194,6 @@ def convert_latex_math_to_typst(math_content: str) -> str:
     raw = re.sub(r'\\\\', '__TYPST_LINEBREAK__', raw)
     raw = re.sub(r'\\ ', ' med ', raw)
     raw = raw.replace('__TYPST_LINEBREAK__', ' \\ \n')
-
-    raw = re.sub(r'\\text\{([^}]+)\}', lambda m: '"' + m.group(1).strip().replace('\\"', '"').replace('"', '\\"') + '"', raw)
-    raw = re.sub(r'\\mathrm\{([^}]+)\}', lambda m: '"' + m.group(1).strip().replace('\\"', '"').replace('"', '\\"') + '"', raw)
 
     # 处理模运算 \pmod{...} -> (mod ...)
     raw = re.sub(r'\\pmod\s*\{([^}]+)\}', r'(mod \1)', raw)
@@ -286,6 +325,7 @@ def convert_latex_math_to_typst(math_content: str) -> str:
         raw = re.sub(r'\\' + fn + r'(?![a-zA-Z])', fn, raw)
 
     # 递归转换嵌套层级的 LaTeX 分数 \frac{A}{B} 为 Typst (A) / (B)
+    raw = re.sub(r'\\[dt]frac(?![a-zA-Z])', r'\\frac', raw)
     def parse_frac(s):
         pos = s.find(r'\frac')
         if pos == -1:
@@ -400,8 +440,9 @@ def convert_latex_math_to_typst(math_content: str) -> str:
     raw = re.sub(r'\\vec\{([^}]+)\}', r'arrow(\1)', raw)
 
     raw = re.sub(r'\\([a-zA-Z]+)', r'\1', raw)
-    raw = re.sub(r'_\{([^}]+)\}', r'_(\1)', raw)
-    raw = re.sub(r'\^\{([^}]+)\}', r'^(\1)', raw)
+    while re.search(r'[_^]\{[^{}]*\}', raw):
+        raw = re.sub(r'_\{([^{}]*)\}', r'_(\1)', raw)
+        raw = re.sub(r'\^\{([^{}]*)\}', r'^(\1)', raw)
 
     def parse_paired_bars(s: str) -> str:
         def is_balanced(expr: str) -> bool:
