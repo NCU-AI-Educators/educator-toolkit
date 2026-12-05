@@ -54,7 +54,7 @@ def check_copy_warnings(all_text: str, hanzi_count: int, warn_hanzi: int) -> lis
     return warnings
 
 
-EVAL_SCRIPT = """([selector, minFont]) => {
+EVAL_SCRIPT = """([selector, minFont, minBodyFont]) => {
     const root = document.querySelector(selector);
     if (!root) {
         return { error: `Selector not found: ${selector}` };
@@ -64,6 +64,7 @@ EVAL_SCRIPT = """([selector, minFont]) => {
     const rootOy = root.scrollHeight - root.clientHeight;
     const badOverflows = [];
     const smallFonts = [];
+    const smallBodyFonts = [];
 
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     let node = walker.currentNode;
@@ -75,11 +76,25 @@ EVAL_SCRIPT = """([selector, minFont]) => {
             );
             if (hasDirectText && !node.closest('svg')) {
                 const fs = parseFloat(st.fontSize);
+                const trimmed = node.textContent.trim();
                 if (fs < minFont) {
                     smallFonts.push({
                         tag: node.tagName.toLowerCase(),
                         fs,
-                        text: node.textContent.trim().slice(0, 30)
+                        text: trimmed.slice(0, 30)
+                    });
+                }
+                if (
+                    minBodyFont > 0 &&
+                    trimmed.length >= 18 &&
+                    !node.closest('table, .header, .footer-bar, .badge, .rail-step, .chapter-pill, .page-num, [data-allow-compact]') &&
+                    fs < minBodyFont
+                ) {
+                    smallBodyFonts.push({
+                        tag: node.tagName.toLowerCase(),
+                        fs,
+                        cls: String(node.className || ''),
+                        text: trimmed.slice(0, 30)
                     });
                 }
             }
@@ -125,16 +140,21 @@ EVAL_SCRIPT = """([selector, minFont]) => {
     const allText = textParts.join('\\n');
     const dataW = root.dataset && root.dataset.width ? parseFloat(root.dataset.width) : null;
     const dataH = root.dataset && root.dataset.height ? parseFloat(root.dataset.height) : null;
+    const dataDensity = (root.dataset && root.dataset.density) ? root.dataset.density.trim().toLowerCase() : '';
+    const dataMaxHanzi = (root.dataset && root.dataset.maxHanzi) ? parseInt(root.dataset.maxHanzi, 10) : null;
 
     return {
         width: Math.round(rect.width * 10) / 10,
         height: Math.round(rect.height * 10) / 10,
         dataWidth: dataW,
         dataHeight: dataH,
+        dataDensity,
+        dataMaxHanzi,
         rootOx,
         rootOy,
         badOverflows,
         smallFonts,
+        smallBodyFonts,
         svgCount: svgs.length,
         hanziCount,
         allText
@@ -179,7 +199,7 @@ async def render_and_gate(args: argparse.Namespace) -> int:
             await page.goto(f"file://{hp}", wait_until="networkidle")
             await page.wait_for_timeout(150)
 
-            metrics = await page.evaluate(EVAL_SCRIPT, [args.selector, args.min_font])
+            metrics = await page.evaluate(EVAL_SCRIPT, [args.selector, args.min_font, args.min_body_font])
             if "error" in metrics:
                 failures += 1
                 print(f"[FAIL] {hp.name} | {metrics['error']}")
@@ -195,7 +215,7 @@ async def render_and_gate(args: argparse.Namespace) -> int:
                 cur_vw, cur_vh = need_vw, need_vh
                 await page.set_viewport_size({"width": cur_vw, "height": cur_vh})
                 await page.wait_for_timeout(100)
-                metrics = await page.evaluate(EVAL_SCRIPT, [args.selector, args.min_font])
+                metrics = await page.evaluate(EVAL_SCRIPT, [args.selector, args.min_font, args.min_body_font])
 
             el = await page.query_selector(args.selector)
             if not el:
@@ -211,7 +231,16 @@ async def render_and_gate(args: argparse.Namespace) -> int:
             exp_h = args.height if args.height > 0 else metrics.get("dataHeight")
             w_ok = (metrics["width"] > 10) if not exp_w else (abs(metrics["width"] - exp_w) <= 1.5)
             h_ok = (metrics["height"] > 10) if not exp_h else (abs(metrics["height"] - exp_h) <= 1.5)
-            hanzi_ok = (args.max_hanzi <= 0) or (metrics["hanziCount"] <= args.max_hanzi)
+            if args.max_hanzi <= 0:
+                effective_max_hanzi = 0
+            else:
+                cap_ceiling = max(args.max_hanzi, args.table_max_hanzi)
+                effective_max_hanzi = cap_ceiling if metrics.get("dataDensity") == "table" else args.max_hanzi
+                custom_cap = metrics.get("dataMaxHanzi")
+                if isinstance(custom_cap, int) and custom_cap > 0:
+                    effective_max_hanzi = min(custom_cap, cap_ceiling)
+            hanzi_ok = (effective_max_hanzi <= 0) or (metrics["hanziCount"] <= effective_max_hanzi)
+            body_font_ok = len(metrics.get("smallBodyFonts", [])) == 0
             all_text = metrics.pop("allText", "")
             copy_warnings = (
                 []
@@ -228,6 +257,7 @@ async def render_and_gate(args: argparse.Namespace) -> int:
                 and metrics["rootOy"] <= 2
                 and len(metrics["badOverflows"]) == 0
                 and len(metrics["smallFonts"]) == 0
+                and body_font_ok
                 and metrics["svgCount"] >= args.min_svgs
                 and hanzi_ok
                 and copy_ok
@@ -247,25 +277,35 @@ async def render_and_gate(args: argparse.Namespace) -> int:
                 reasons.append(f"overflows={len(metrics['badOverflows'])}")
             if metrics["smallFonts"]:
                 reasons.append(f"smallFonts={len(metrics['smallFonts'])}")
+            if not body_font_ok:
+                reasons.append(f"smallBodyFonts={len(metrics['smallBodyFonts'])}")
             if metrics["svgCount"] < args.min_svgs:
                 reasons.append(f"svgs={metrics['svgCount']}<{args.min_svgs}")
             if not hanzi_ok:
-                reasons.append(f"hanzi={metrics['hanziCount']}>{args.max_hanzi}")
+                reasons.append(f"hanzi={metrics['hanziCount']}>{effective_max_hanzi}")
             if not copy_ok:
                 reasons.append(f"copyJargon={len(jargon_hits)}")
             reason_str = f" | reasons={','.join(reasons)}" if reasons else ""
+            hanzi_str = (
+                f"{metrics['hanziCount']}/{effective_max_hanzi}"
+                if effective_max_hanzi > 0
+                else str(metrics["hanziCount"])
+            )
 
             print(
                 f"[{status}] {hp.name} -> {out_png.name} | {metrics['width']}x{metrics['height']} "
                 f"@{args.scale:g}x | ox={metrics['rootOx']} oy={metrics['rootOy']} "
-                f"| svgs={metrics['svgCount']} | hanzi={metrics['hanziCount']} "
+                f"| svgs={metrics['svgCount']} | hanzi={hanzi_str} "
                 f"| overflows={len(metrics['badOverflows'])} smallFonts={len(metrics['smallFonts'])}"
+                f" smallBodyFonts={len(metrics['smallBodyFonts'])}"
                 f" copyWarns={len(copy_warnings)}{reason_str}"
             )
             for item in metrics["badOverflows"][:5]:
                 print("   OVERFLOW:", item)
             for item in metrics["smallFonts"][:5]:
                 print("   SMALLFONT:", item)
+            for item in metrics["smallBodyFonts"][:5]:
+                print("   SMALLBODYFONT:", item)
             for item in copy_warnings[:8]:
                 print(f"   COPY_WARN [{item['type']}]: {item['advice']}")
 
@@ -300,9 +340,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--scale", type=float, default=2.0, help="Playwright device_scale_factor (default: 2.0)")
     parser.add_argument("--selector", default="#capture-target", help="Capture root CSS selector (default: #capture-target)")
     parser.add_argument("--min-font", type=float, default=12.5, help="Minimum allowed non-SVG font size in px (default: 12.5)")
+    parser.add_argument("--min-body-font", type=float, default=15.0, help="Minimum allowed font size in px for prose/card body blocks >= 18 chars (0 = disabled, default: 15.0)")
     parser.add_argument("--min-svgs", type=int, default=3, help="Minimum visible inline <svg> count (default: 3)")
-    parser.add_argument("--max-hanzi", type=int, default=0, help="Optional maximum Hanzi character budget (0 = disabled)")
-    parser.add_argument("--warn-hanzi", type=int, default=320, help="Warn when slide Hanzi count exceeds threshold (0 = disabled)")
+    parser.add_argument("--max-hanzi", type=int, default=260, help="Hard maximum Hanzi budget for regular slides (0 = disabled, default: 260)")
+    parser.add_argument("--table-max-hanzi", type=int, default=340, help="Hard maximum Hanzi budget for slides marked data-density='table' (default: 340)")
+    parser.add_argument("--warn-hanzi", type=int, default=220, help="Warn when slide Hanzi count exceeds threshold (0 = disabled, default: 220)")
     parser.add_argument("--no-check-copy", action="store_true", help="Disable coined-abbreviation and Hanzi density copy scan")
     parser.add_argument("--strict-copy", action="store_true", help="Fail gate if coined-abbreviation copy jargon is detected")
     parser.add_argument("--omit-background", action="store_true", help="Capture transparent PNG background")
