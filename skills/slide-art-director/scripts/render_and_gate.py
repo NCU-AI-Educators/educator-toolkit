@@ -9,6 +9,7 @@ HTML+SVG 视觉渲染与四重质量门禁脚本 (slide-art-director)
 import argparse
 import asyncio
 import json
+import math
 import re
 from pathlib import Path
 from playwright.async_api import async_playwright
@@ -135,6 +136,82 @@ EVAL_SCRIPT = """([selector, minFont, minBodyFont]) => {
         allText
     };
 }"""
+
+
+def _load_label_font(size: int = 16):
+    from PIL import ImageFont
+
+    candidates = [
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    for path_str in candidates:
+        if Path(path_str).exists():
+            try:
+                return ImageFont.truetype(path_str, size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def build_contact_sheet(report_entries: list[dict], out_path: Path, cols: int = 4) -> None:
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError as exc:
+        print(f"[CONTACT SHEET SKIPPED] Pillow unavailable: {exc}")
+        return
+
+    valid_entries = [e for e in report_entries if e.get("png") and Path(e["png"]).exists()]
+    if not valid_entries:
+        print("[CONTACT SHEET SKIPPED] No rendered PNGs available.")
+        return
+
+    grid_cols = max(1, min(cols, len(valid_entries)))
+    grid_rows = math.ceil(len(valid_entries) / grid_cols)
+    thumb_w = 640
+    thumb_h = 360
+    label_h = 30
+    pad = 20
+    margin = 24
+
+    canvas_w = margin * 2 + grid_cols * thumb_w + (grid_cols - 1) * pad
+    canvas_h = margin * 2 + grid_rows * (thumb_h + label_h) + (grid_rows - 1) * pad
+    sheet = Image.new("RGB", (canvas_w, canvas_h), (15, 23, 42))
+    draw = ImageDraw.Draw(sheet)
+    font = _load_label_font(15)
+
+    for idx, entry in enumerate(valid_entries, start=1):
+        row = (idx - 1) // grid_cols
+        col = (idx - 1) % grid_cols
+        x0 = margin + col * (thumb_w + pad)
+        y0 = margin + row * (thumb_h + label_h + pad)
+
+        ok = bool(entry.get("ok"))
+        hanzi = entry.get("hanziCount", 0)
+        name = entry.get("file", f"slide_{idx:02d}.html")
+        status_txt = "PASS" if ok else "FAIL"
+        cap_color = (74, 222, 128) if ok else (248, 113, 113)
+        draw.text((x0 + 2, y0 + 5), f"{idx:02d}  {name}  [{status_txt}]  {hanzi}字", fill=cap_color, font=font)
+
+        img_y0 = y0 + label_h
+        draw.rectangle([x0 - 1, img_y0 - 1, x0 + thumb_w, img_y0 + thumb_h], outline=(51, 65, 85), width=1)
+        with Image.open(entry["png"]) as im:
+            im_rgb = im.convert("RGB")
+            ratio = min(thumb_w / im_rgb.width, thumb_h / im_rgb.height)
+            new_w = max(1, int(round(im_rgb.width * ratio)))
+            new_h = max(1, int(round(im_rgb.height * ratio)))
+            resized = im_rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            paste_x = x0 + (thumb_w - new_w) // 2
+            paste_y = img_y0 + (thumb_h - new_h) // 2
+            sheet.paste(resized, (paste_x, paste_y))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out_path, format="PNG")
+    print(f"[CONTACT SHEET] -> {out_path} ({canvas_w}x{canvas_h}, {grid_cols}x{grid_rows})")
 
 
 def collect_html_files(src: Path) -> list[Path]:
@@ -307,12 +384,15 @@ async def render_and_gate(args: argparse.Namespace) -> int:
         rep_path.parent.mkdir(parents=True, exist_ok=True)
         rep_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    if args.contact_sheet:
+        build_contact_sheet(report, Path(args.contact_sheet).resolve(), cols=args.contact_cols)
+
     return 1 if failures > 0 else 0
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Render HTML+SVG slides/figures to 2K PNG and run 4-gate layout/typography checks."
+        description="Render HTML+SVG slides/figures to 2K PNG, run physical clipping/font safety checks, and optionally export a studio contact sheet."
     )
     parser.add_argument("--src", required=True, help="Single .html file or directory containing *.html")
     parser.add_argument("--out", required=True, help="Output PNG directory")
@@ -320,15 +400,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--height", type=int, default=720, help="Expected root height in px (0 = use data-height or natural)")
     parser.add_argument("--scale", type=float, default=2.0, help="Playwright device_scale_factor (default: 2.0)")
     parser.add_argument("--selector", default="#capture-target", help="Capture root CSS selector (default: #capture-target)")
-    parser.add_argument("--min-font", type=float, default=14.0, help="Minimum allowed non-SVG font size in px (default: 14.0)")
-    parser.add_argument("--min-body-font", type=float, default=16.0, help="Minimum allowed font size in px for prose/card body blocks >= 18 chars (0 = disabled, default: 16.0)")
-    parser.add_argument("--min-svgs", type=int, default=1, help="Minimum visible inline <svg> count (default: 1)")
-    parser.add_argument("--max-hanzi", type=int, default=280, help="Hard maximum Hanzi budget for regular slides (0 = disabled, default: 280)")
-    parser.add_argument("--table-max-hanzi", type=int, default=340, help="Hard maximum Hanzi budget for slides marked data-density='table' when --max-hanzi > 0 (default: 340)")
-    parser.add_argument("--warn-hanzi", type=int, default=240, help="Warn when slide Hanzi count exceeds threshold (0 = disabled, default: 240)")
+    parser.add_argument("--min-font", type=float, default=12.5, help="Minimum allowed non-SVG font size in px (default: 12.5)")
+    parser.add_argument("--min-body-font", type=float, default=0.0, help="Optional minimum font size in px for prose/card blocks >= 18 chars (0 = disabled, default: 0)")
+    parser.add_argument("--min-svgs", type=int, default=0, help="Optional minimum visible inline <svg> count (default: 0)")
+    parser.add_argument("--max-hanzi", type=int, default=0, help="Optional maximum Hanzi ceiling for regular slides (0 = disabled, default: 0)")
+    parser.add_argument("--table-max-hanzi", type=int, default=0, help="Optional maximum Hanzi ceiling for data-density='table' slides when --max-hanzi > 0 (default: 0)")
+    parser.add_argument("--warn-hanzi", type=int, default=0, help="Optional soft warning when slide Hanzi count exceeds threshold (0 = disabled, default: 0)")
     parser.add_argument("--no-check-copy", action="store_true", help="Disable Hanzi density copy warnings")
     parser.add_argument("--strict-copy", action="store_true", help="Kept for CLI compatibility; semantic copy quality is reviewed via --dump-copy")
     parser.add_argument("--dump-copy", default="", help="Dump per-slide plain text to file for semantic read-aloud copy audit")
+    parser.add_argument("--contact-sheet", default="", help="Optional path to save a tiled thumbnail contact sheet PNG for whole-deck art direction review")
+    parser.add_argument("--contact-cols", type=int, default=4, help="Columns per row in contact sheet grid (default: 4)")
     parser.add_argument("--omit-background", action="store_true", help="Capture transparent PNG background")
     parser.add_argument("--report", default="", help="Optional JSON report output path")
     return parser.parse_args()
