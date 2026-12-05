@@ -36,9 +36,10 @@
 
 ## 三、 HTML + SVG 精绘工程工艺铁律
 
-1. **像素框与盒模型铁律**：
+1. **像素框、顶部进度条与字阶铁律**：
    - 根节点固定写 `<div id="capture-target">`（模式 B 默认 `width: 1280px; height: 720px;`；模式 A 局部主图 / 模式 C 教材插图需同时写明 `data-width="<W>" data-height="<H>"` 及对应 CSS 宽高）。
    - 必须设置 `box-sizing: border-box; overflow: hidden;`；全页面使用 `display: flex; flex-direction: column;` 把 `.header`、`.stage`（`flex: 1; min-height: 0;`）、`.footer-bar` 严格锁在画面内。
+   - **顶部篇章导航与大字阶**：汇报页 `.header` 左侧放篇章坐标徽章（如 `01 · 问题与边界 (1/3)`）与问题驱动主/副标题，右侧放 **多段篇章进度条**；常规正文采用 **`14–15.5px`** 舒展字号以保障远程投屏清晰度，避免满屏 `12.5px` 细小文字堆叠。
 2. **中文字体与数字对齐铁律**：
    - 字体栈固定：`font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;`
    - 页码、数值、百分比统一加：`font-variant-numeric: tabular-nums;`，等宽代码/版本号用 `"JetBrains Mono", "SF Mono", Menlo, monospace`。
@@ -84,5 +85,5 @@
 2. **【中段空洞查杀】**：卡片上下两块之间是否出现大块死白空隙？检查是否误用了 `space-between`，改为紧凑上对齐 + 微调图元高度/内边距。
 3. **【徽章与标题折行】**：右上角胶囊标签、状态小标是否被挤成两行？补充 `white-space: nowrap; flex-shrink: 0;` 或缩短整句结构（保留完整名词）。
 4. **【压线与重叠碰撞】**：SVG 连线、箭头、圆弧是否压到汉字？相邻标签外框是否打架？直接微调 SVG `viewBox` 与文字坐标。
-5. **【相邻页构图与重心】**：把连续几页并排审视——相邻两页是否长得过于像？某侧是否太空或头重脚轻？
+5. **【主线引导、构图去重与单页聚焦】**：检查是否存在扁平流水号或一页塞四五块信息的情况；确认顶部篇章进度条对齐且相邻两页主视觉构图不雷同。
 6. **【人话朗读与生造缩写查杀】**：默读画面上的所有标题、徽章、表格与 `<svg>` 图元文字，是否存在生造缩略词、电报体四字词或离开原文档就看不懂的黑话？一旦发现立刻改回自然完整中文，将细节下沉至备注/正文。
