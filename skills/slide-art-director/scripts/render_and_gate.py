@@ -14,46 +14,16 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 
-JARGON_RULES: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"余时"), "「余时」疑似缩写，请改用「剩余可飞时间」或「预计可飞时长」"),
-    (re.compile(r"测容"), "「测容」疑似缩写，请改用「体积测算」"),
-    (re.compile(r"防切机"), "「防切机」为生造压缩词，请改用「禁止切换设备」或「巡检期锁定设备」"),
-    (re.compile(r"(?<![连继])续巡(?!检)"), "「续巡」为生造压缩词，请改用「继续巡检」"),
-    (re.compile(r"全角符"), "「全角符」疑似截肢缩写，请改用「全角连字符」"),
-    (re.compile(r"缺件"), "「缺件」易产生歧义，请改用「缺失文件」或「缺附件」"),
-    (re.compile(r"起降落锁"), "「起降落锁」为压缩拼贴，请改用「返回起降点」"),
-    (re.compile(r"法向(?![量角一精])"), "「法向」疑似截肢缩写，请写全「法向量」"),
-    (re.compile(r"(?<!激光)跟踪仪"), "「跟踪仪」疑似截肢缩写，请写全「激光跟踪仪」"),
-    (re.compile(r"(?<![A-Za-z])PB(?![A-Za-z])"), "「PB」易与存储单位混淆，请写全「Protobuf」"),
-    (re.compile(r"刚性防呆"), "「刚性防呆」偏黑话，请改用「安全防线」或「防误操作机制」"),
-    (re.compile(r"单入口手控"), "「单入口手控」偏电报体，请改用「单一手动干预入口」或「防误触管控」"),
-    (re.compile(r"防错飞"), "「防错飞」偏电报体，请改用「防止选错航线」"),
-    (re.compile(r"抗压收口"), "「抗压收口」为生造黑话，请改用「全链路压测通过」"),
-    (re.compile(r"底座改造|建底座"), "「底座改造/建底座」偏黑话，请改用「改造基地数据库/重复建设基础服务」"),
-    (re.compile(r"强互斥"), "「强互斥」偏生造压缩，请改用「独占控制」或「互斥锁」"),
-    (re.compile(r"安全收敛"), "「安全收敛」偏黑话，请改用「权限划分」或「最小权限原则」"),
-    (re.compile(r"账实直连|账实回写"), "「账实直连/回写」偏压缩黑话，请改用「账务回写」或「结果回写 WMS」"),
-    (re.compile(r"回环重"), "「回环重」偏电报体，请改用「回环开销大」"),
-    (re.compile(r"纯体素锯齿"), "「纯体素锯齿」偏截肢压缩，请改用「纯体素边界锯齿大」"),
-    (re.compile(r"双模统一|双模一套|双模部署"), "「双模」易与双模态感知混淆，请改用「离线专网与门户集成兼容」或「两类部署环境」"),
-    (re.compile(r"拍什么板|现场拍板"), "「拍板」过于口语化，正式评审汇报请改用「前置确认事项」「拟请评审确认」"),
-    (re.compile(r"凭什么签字"), "「凭什么签字」口语且带压迫感，请改用「量化验收指标与复测基准」"),
-    (re.compile(r"绝对安全"), "工程方案慎用「绝对安全」绝对化表述，请改用「主动安全防线」「纵深安全防护」"),
-    (re.compile(r"怎么不飘"), "「不飘」偏口语，正式评审请改用「定位防漂移」「抑制定位漂移」"),
-]
-
-
-def check_copy_warnings(all_text: str, hanzi_count: int, warn_hanzi: int) -> list[dict]:
+# 不在脚本层堆砌特定项目的正则黑名单（易诱发模型绕词造词或误伤）；
+# 生造缩略词、歧义与非正式语态统一由 --dump-copy 导出全册纯文本后交由主流程做语义级「人话通读」把关。
+def check_copy_warnings(hanzi_count: int, warn_hanzi: int) -> list[dict]:
     warnings: list[dict] = []
-    for pat, msg in JARGON_RULES:
-        for m in pat.finditer(all_text):
-            warnings.append({"type": "copy_jargon", "term": m.group(0), "advice": msg})
     if warn_hanzi > 0 and hanzi_count > warn_hanzi:
         warnings.append(
             {
                 "type": "hanzi_density",
                 "term": f"{hanzi_count}字",
-                "advice": f"全页汉字 {hanzi_count} > {warn_hanzi}，建议精简次要信息并下沉至讲者备注",
+                "advice": f"全页汉字 {hanzi_count} > {warn_hanzi}，建议删减次要信息并下沉至讲者备注",
             }
         )
     return warnings
@@ -187,6 +157,7 @@ async def render_and_gate(args: argparse.Namespace) -> int:
     html_files = collect_html_files(src_path)
 
     report = []
+    copy_dump_lines: list[str] = []
     failures = 0
 
     init_vw = max(args.width + 120, 1440) if args.width > 0 else 1600
@@ -247,13 +218,14 @@ async def render_and_gate(args: argparse.Namespace) -> int:
             hanzi_ok = (effective_max_hanzi <= 0) or (metrics["hanziCount"] <= effective_max_hanzi)
             body_font_ok = len(metrics.get("smallBodyFonts", [])) == 0
             all_text = metrics.pop("allText", "")
+            flat_copy = " / ".join(s.strip() for s in all_text.splitlines() if s.strip())
+            copy_dump_lines.append(f"=== {hp.name} ({metrics['hanziCount']} hanzi) ===\n{flat_copy}")
             copy_warnings = (
                 []
                 if args.no_check_copy
-                else check_copy_warnings(all_text, metrics["hanziCount"], args.warn_hanzi)
+                else check_copy_warnings(metrics["hanziCount"], args.warn_hanzi)
             )
-            jargon_hits = [w for w in copy_warnings if w["type"] == "copy_jargon"]
-            copy_ok = (not args.strict_copy) or (len(jargon_hits) == 0)
+            copy_ok = True
 
             ok = (
                 w_ok
@@ -288,8 +260,6 @@ async def render_and_gate(args: argparse.Namespace) -> int:
                 reasons.append(f"svgs={metrics['svgCount']}<{args.min_svgs}")
             if not hanzi_ok:
                 reasons.append(f"hanzi={metrics['hanziCount']}>{effective_max_hanzi}")
-            if not copy_ok:
-                reasons.append(f"copyJargon={len(jargon_hits)}")
             reason_str = f" | reasons={','.join(reasons)}" if reasons else ""
             hanzi_str = (
                 f"{metrics['hanziCount']}/{effective_max_hanzi}"
@@ -326,6 +296,12 @@ async def render_and_gate(args: argparse.Namespace) -> int:
 
         await browser.close()
 
+    if args.dump_copy:
+        dump_path = Path(args.dump_copy).resolve()
+        dump_path.parent.mkdir(parents=True, exist_ok=True)
+        dump_path.write_text("\n\n".join(copy_dump_lines) + "\n", encoding="utf-8")
+        print(f"[COPY AUDIT DUMP] -> {dump_path}")
+
     if args.report:
         rep_path = Path(args.report).resolve()
         rep_path.parent.mkdir(parents=True, exist_ok=True)
@@ -350,8 +326,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-hanzi", type=int, default=280, help="Hard maximum Hanzi budget for regular slides (0 = disabled, default: 280)")
     parser.add_argument("--table-max-hanzi", type=int, default=340, help="Hard maximum Hanzi budget for slides marked data-density='table' when --max-hanzi > 0 (default: 340)")
     parser.add_argument("--warn-hanzi", type=int, default=240, help="Warn when slide Hanzi count exceeds threshold (0 = disabled, default: 240)")
-    parser.add_argument("--no-check-copy", action="store_true", help="Disable coined-abbreviation and Hanzi density copy scan")
-    parser.add_argument("--strict-copy", action="store_true", help="Fail gate if coined-abbreviation copy jargon is detected")
+    parser.add_argument("--no-check-copy", action="store_true", help="Disable Hanzi density copy warnings")
+    parser.add_argument("--strict-copy", action="store_true", help="Kept for CLI compatibility; semantic copy quality is reviewed via --dump-copy")
+    parser.add_argument("--dump-copy", default="", help="Dump per-slide plain text to file for semantic read-aloud copy audit")
     parser.add_argument("--omit-background", action="store_true", help="Capture transparent PNG background")
     parser.add_argument("--report", default="", help="Optional JSON report output path")
     return parser.parse_args()

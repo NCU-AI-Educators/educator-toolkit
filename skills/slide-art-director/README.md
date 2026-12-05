@@ -40,11 +40,11 @@
 | **模式 B** | **全幅 2K 信息图画册** | 以 `1280×720 @2x`（`2560×1440`）纯自由画布精绘整页信息图，全幅嵌入 16:9 PPTX 并附完整口语逐字稿。 | 甲方评审画册、新成员入组培训、技术全景挂图 |
 | **模式 C** | **数字教材 / 专著独立插图** | 挑出章内最抽象难懂的机理与对比段落，生成风格统一的 `@2x` PNG 与可维护 HTML+SVG 源码，直接回插 Markdown/Typst/Word。 | 数字教材配图升级、技术白皮书与专著插图 |
 
-### 3. 反 AI 生造缩写与自然中文规范
-为防止模型在版面受限或消除孤字时偷懒砍词（如把“剩余可飞时间”砍成“余时”、“体积测算”砍成“测容”、“法向量”砍成“法向”、“激光跟踪仪”砍成“跟踪仪”、“全角连字符”砍成“全角符”），技能内置 **三步处置优先级** 与 **双层检查**：
-1. 空间不够或超过 `280` 字上限时，优先 **拆页为单主题页** 或 **删整条次要细节下沉讲者备注**，其次 **调宽容器**，再次 **用精炼完整的中文短句重述**（严禁靠缩小字号硬塞）；
-2. 仅允许使用原稿已定义或行业公认标准缩写（如 `GPS`、`SLAM`、`MD5`、`API`、`JSON`），严禁生造易混淆术语（如用“双模”代指两类部署环境）及口语化汇报标题（如“拍什么板”“凭什么签字”“怎么不飘”“绝对安全”）；
-3. `render_and_gate.py` 默认开启 `--min-font 14`、`--min-body-font 16`、`--max-hanzi 280`（表格页 `340`）、`--min-svgs 1` 与 `--check-copy`（传 `--strict-copy` 硬拦截生造词与非正式汇报语态），配合红笔审稿彻底根除拥挤小字与碎片电报腔。
+### 3. 反 AI 生造缩写与全册语义通读规范
+为避免模型在版面受限、消除孤字或追求卡片标题“字数整齐”时偷懒剪词生造缩写，技能采用“删条不剪词 + `--dump-copy` 语义通读”机制（不再靠脚本堆砌静态黑名单）：
+1. 空间不够或超过 `280` 字上限时，优先 **拆页为单主题页** 或 **整条删去次要细节下沉讲者备注**，其次 **调宽容器**，严禁靠缩小字号或硬砍名词/动词尾字凑字数；
+2. 仅允许使用原稿已定义或行业公认标准缩写（如 `GPS`、`SLAM`、`MD5`、`API`、`JSON`），正式汇报保持庄重客观语态，避免生造混淆简称或过度口语/绝对化设问；
+3. `render_and_gate.py` 默认开启 `--min-font 14`、`--min-body-font 16`、`--max-hanzi 280`（表格页 `340`）、`--min-svgs 1`，并支持 `--dump-copy` 一键导出全册纯文本文件，配合红笔审稿做“先通读文本、后看图纠偏”的语义把关。
 
 ### 4. 强制口语化逐字稿讲者备注
 每页幻灯片均配套 **第一人称、自然口语、带视线引导与翻页过渡句** 的完整逐字稿（封面/封底约 `150–240` 字，正文页约 `300–480` 字），严禁写成 `1./2./3.` 或 `•` 提纲列表体。`pack_pptx.py` 内置 `check_verbatim_notes()` 检查器，支持通过 `--strict-verbatim` 自动拦截提纲体备注，确保拿起来即可直接脱稿汇报或配音。
@@ -104,14 +104,15 @@ skills/slide-art-director/
 python3 -c "import pptx, playwright; print('OK')"
 ```
 
-### 1. 2K 超采样渲染与四重硬门禁（含防生造缩写扫描）
+### 1. 2K 超采样渲染、硬门禁与全册文本清样导出
 ```bash
 python3 skills/slide-art-director/scripts/render_and_gate.py \
   --src .agents/scratch/my_deck/src \
   --out .agents/scratch/my_deck/figures \
   --width 1280 --height 720 --scale 2 \
   --min-font 14 --min-body-font 16 --min-svgs 1 \
-  --max-hanzi 280 --table-max-hanzi 340 --warn-hanzi 240 --strict-copy \
+  --max-hanzi 280 --table-max-hanzi 340 --warn-hanzi 240 \
+  --dump-copy .agents/scratch/my_deck/copy_audit.txt \
   --report .agents/scratch/my_deck/gate_report.json
 ```
 *注：若为模式 A 非 16:9 局部主图或模式 C 自定义画幅插图，请在 HTML 根节点设置 `data-width="<W>" data-height="<H>"`，并将 `--width 0 --height 0` 传入脚本。*
