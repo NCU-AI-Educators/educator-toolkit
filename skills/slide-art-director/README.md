@@ -28,7 +28,12 @@
 
 1. **视觉异构化与零模板套壳**：不抽取 `.zone` / `.step-card` 共享框体样式表，每页依据内容语义独立构图（不对称深浅分栏、杂志分割线导览、工程剖面矢量图、同心雷达、状态机、算法分布图、甘特时间轴与三线表），相邻两页零撞型。
 2. **三大交付模式（支持混排）**：覆盖 **模式 A（`python-pptx` 原生文字表格 + HTML/SVG 主图混合）**、**模式 B（`1280×720 @2x` 全幅 2K 信息图画册）** 与 **模式 C（数字教材/白皮书独立插图与源码）**。
-3. **不设硬字数卡尺与静态词黑名单**：`render_and_gate.py` 默认只检查尺寸一致性、零滚动溢出、零裁切和可读底线字号（`12.5px`），消除模型因担心超限而砍词尾、造黑话的诱因；文案质量通过 `--dump-copy` 导出纯文本做语义人话通读来把关。
+3. **纯物理安全网与正式工程书面语审校**：
+   - `render_and_gate.py` 默认仅检查画布尺寸一致性、零滚动溢出、零裁切和可读底线字号（`--min-font 12.5`，可选 `--min-body-font`、`--max-hanzi`），不再设置僵化字数上限来逼迫模型剪词造词；
+   - 通过 `--dump-copy` 导出全册纯文本清样后，对照 [视觉语法与审稿规范](./references/visual-grammar-and-critique.md) 进行母语通读审校，严格清理两类表达失范：
+     - **截尾生造缩略词**：禁止为塞进角标或窄列强行生造 `必决`、`待锁`、`三进度`、`粉尘码`、`零损无错`、`剥地面`、`撞架`、`停障`、`丢锁` 等残词，写不下时应微调列宽或删减次要定语并保留完整工程术语（如 `需在联调前确认`、`待审定清单`、`地面分离`、`擦碰货架`）；
+     - **会议口语与过度包装黑话**：禁止出现 `拍板` / `拍板要点`（改用 `审议确认` / `待确认方案`）、`收口`、`敲定`、`顺带修正`、`不飞红线`（改用 `禁飞场景`）、`双契约` / `跨界交互`（改用 `两项接口规范` / `接口对接`）、`全绿自检门禁` / `对账闸门`、`能力底座`、`刻度尺` 及泛滥的 `硬指标` / `硬保障` / `零 LLM` / `高鲁棒`；
+   - 可按需配合 [purify_master_5layers.py](../lecture-n06-content-purifier/scripts/purify_master_5layers.py) 对导出的 `copy_audit.txt` 做交叉语态扫描。
 4. **内置 Contact Sheet 贴墙审稿**：`render_and_gate.py --contact-sheet` 自动将全册 PNG 拼接成高清缩略图墙（默认 4 列深底画板），先以设计总监视角俯瞰全册节奏、否决同质卡片页，再逐页看高清大图消除压线与孤字。
 5. **第一人称口语逐字稿闭环**：`pack_pptx.py` 内置连续逐字稿校验（`--strict-verbatim`），拦截 `1./2.` 与项目符号提纲，确保每页都能直接拿来现场脱稿汇报或配音。
 
@@ -61,6 +66,18 @@ skills/slide-art-director/
 ---
 
 ## 🚀 本地 CLI 参考
+
+### 关键参数速查
+
+| 脚本 | 常用参数 | 作用说明 |
+| :--- | :--- | :--- |
+| `render_and_gate.py` | `--width 1280 --height 720 --scale 2` | 锁定 16:9 2K 输出尺寸；独立插图可设 `data-width` / `data-height` 并传 `--width 0 --height 0` |
+| `render_and_gate.py` | `--min-font 12.5`（可选 `--min-body-font`） | 校核非 SVG 文本与正文区最小可读字号底线 |
+| `render_and_gate.py` | `--contact-sheet <png> --contact-cols 4` | 导出全册缩略图墙用于整体节奏与版式多样性审稿 |
+| `render_and_gate.py` | `--dump-copy <txt>` | 导出逐页纯文本清样用于正式工程语态通读（`--strict-copy` 仅作兼容保留） |
+| `pack_pptx.py pack` | `--strict-verbatim --min-note-chars 180` | 校验并写入第一人称连续口语逐字稿，拦截提纲与列表体 |
+| `pack_pptx.py pack` | `--audit-forbidden "<关键词>"` | 扫描页面与逐字稿中的敏感词、内部代号或非公开人员信息 |
+| `pack_pptx.py` | `--max-aspect-distortion 0.03` | 校核嵌入图片的宽高比零畸变（默认阈值 `3%`） |
 
 ### 环境检查（务必使用系统 `python3`）
 ```bash
@@ -95,7 +112,7 @@ python3 skills/slide-art-director/scripts/pack_pptx.py pack \
 ```bash
 python3 skills/slide-art-director/scripts/pack_pptx.py verify \
   --pptx output/汇报演示_正式版.pptx \
-  --expected-slides 19 \
+  --expected-slides 21 \
   --strict-verbatim
 ```
 

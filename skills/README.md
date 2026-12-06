@@ -11,7 +11,7 @@
 | 技能名称 | 目录 | 核心定位 | 关键能力 |
 | :--- | :--- | :--- | :--- |
 | **Archify** | [`skills/archify/`](./archify/) | 架构与工程可视化引擎 (基于开源项目改造) | <ul><li>支持架构图、时序图、数据流图、状态机等 5 大图表族</li><li>双轨模式：浏览器富交互探索 + 出版级纯净矢量（Clean SVG）导出</li><li>自动字号优化 (+2.5px)、半透明同色系徽章、无交互外壳残留</li><li>专为复杂系统拓扑与工程方案设计</li></ul> |
-| **Slide Art Director** | [`skills/slide-art-director/`](./slide-art-director/) | 正式场合高审美汇报 PPTX 与教材插图工坊 | <ul><li>**MECE + 单一《设计简报》闸门**：消除跨页重复与千篇一律卡片套壳，确保相邻页构图零撞型</li><li>**三模式按需混排**：模式 A（原生可编辑混合 PPTX）、模式 B（全幅 2K 信息图画册）、模式 C（数字教材/专著独立插图）</li><li>**防生造缩写与多模态红笔审稿**：`render_and_gate.py --strict-copy` 自动拦截截肢缩写与字号/溢出缺陷</li><li>**口语化逐字稿门禁**：`pack_pptx.py --strict-verbatim` 强制讲者备注为第一人称连贯逐字稿，严禁提纲列表</li></ul> |
+| **Slide Art Director** | [`skills/slide-art-director/`](./slide-art-director/) | 正式场合高审美汇报 PPTX 与教材插图工坊 | <ul><li>**MECE + 单一《设计简报》闸门**：消除跨页重复与千篇一律卡片套壳，确保相邻页构图零撞型</li><li>**三模式按需混排**：模式 A（原生可编辑混合 PPTX）、模式 B（全幅 2K 信息图画册）、模式 C（数字教材/专著独立插图）</li><li>**物理安全网 + 贴墙与语态双审**：`render_and_gate.py` 负责零溢出/字号底线与 `--contact-sheet` 缩略图墙，`--dump-copy` 通读清理截尾缩写与口语黑话</li><li>**口语化逐字稿门禁**：`pack_pptx.py --strict-verbatim` 强制讲者备注为第一人称连贯逐字稿，严禁提纲列表</li></ul> |
 | **Textbook SVG** | [`skills/textbook-svg/`](./textbook-svg/) | 教材、报告与顶刊论文三轨制概念与架构矢量配图引擎 | <ul><li>**Track A 极简纯 SVG**：内置 `pillars` / `matrix` / `branch` / `contrast` 四大构图母版（700~760px 原生 XML，零外部依赖）</li><li>**Track B 高密度 1+N 图组**：锁定 `880px` 黄金窄画布与大字号体系，按“1 张全景总图 + N 张专题子图”解耦，彻底根治宽图缩印后“字如蚂蚁”痛点</li><li>**Track C 顶刊论文 Figure 1 机理与模型架构矢量图**：支持领域机理对比与多轨模型架构矢量主图，共享学术语义色板、原生数学公式与 PDF 印刷字号预检</li><li>内置 `DOM-to-Pure-SVG` 编译与 `2x Retina PNG` 双模输出，配套 `svg_tool.py` 自动拦截乱码、文字超框与字号过小</li></ul> |
 | **Figures4Papers** | [`skills/figures4papers/`](./figures4papers/) | 顶会/顶刊学术论文定量实验数据科研制图引擎 | <ul><li>源自 *Nature Machine Intelligence* / *ICML* / *NeurIPS* / *ECCV* 真实发表级 Python/Matplotlib 制图范式</li><li>覆盖分组柱状图、消融实验、超宽多指标面板、时序收敛折线、极坐标雷达图、热力图与 3D 流形散点图</li><li>内置动态紧凑坐标轴缩放、独立图例画板、黑白打印安全纹理（Hatch/Edge）、有界指标脊线截断与版心反推最小印刷字号门禁</li></ul> |
 | **Typst** | [`skills/typst/`](./typst/) | 单一事实源 (SSOT) 出版级 PDF/长图编译器 | <ul><li>A4 双面印刷排版（对称书脊装订边距、奇偶动态页眉）</li><li>科技论文三线表排版引擎</li><li>LaTeX 数学公式与变量双引号保护</li><li>集成 Kroki 多引擎图表编译（默认公共服务开箱即用）与原生矢量图嵌入</li></ul> |
@@ -154,7 +154,7 @@
 #### 7. Slide Art Director 精品汇报斜杠命令
 | 命令形式 | 典型调用示例 | 效果说明 |
 | :--- | :--- | :--- |
-| `/slide-art-director [源文档] [场景需求]` | `/slide-art-director @docs/技术方案.ssot.md 制作面向甲方的正式评审汇报 PPTX` | 先产出 MECE《设计简报》待拍板，再执行 HTML+SVG 精绘、门禁审稿与逐字稿打包 |
+| `/slide-art-director [源文档] [场景需求]` | `/slide-art-director @docs/技术方案.ssot.md 制作面向甲方的正式评审汇报 PPTX` | 先产出 MECE《设计简报》待确认，再执行 HTML+SVG 精绘、贴墙与语态审稿及逐字稿打包 |
 
 > 💡 **智能体工作机制提示**：
 > 当您键入 `/archify`、`/slide-art-director`、`/textbook-svg`、`/figures4papers`、`/typst`、`/docx` 或 `/markdown-cjk-spacer` 时，智能体会分别加载对应的 `SKILL.md`。各技能既可独立调用，亦可在单轮对话中无缝串联，从同一份受控 Markdown 单一事实源与实验数据表同步产出高清矢量/位图插图、正式汇报 PPTX、出版级 PDF 与可编辑 Word（`.docx`）。

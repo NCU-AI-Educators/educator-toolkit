@@ -23,7 +23,7 @@
     *   `md_to_styled_html`: [Markdown 阅读体验优化工具](./md_to_styled_html/README_CN.md) (生成排版精美、支持自动滚动的独立 HTML)
 *   **🧠 Skills**: 专为 AI Coding Agent (Antigravity / Claude Code / Cursor 等) 打造的专业技能包。[查看总览说明](./skills/README.md)
     *   **[archify](./skills/archify/README.md)**: 现代系统架构、时序交互与工程图表可视化引擎。支持高维富交互 Web 探索与出版级纯净矢量（Clean SVG）导出。
-    *   **[slide-art-director](./skills/slide-art-director/README.md)**: 平面设计工作室型高审美汇报与插图技能。通过全局 MECE 信息归属矩阵、单一《设计简报》确认闸门、反模板 HTML+SVG 自由画布精绘、防生造缩写与口语逐字稿门禁及多模态红笔审稿，交付模式 A（混合可编辑 PPTX）、模式 B（全幅 2K 信息图画册）或模式 C（数字教材独立矢量插图）。
+    *   **[slide-art-director](./skills/slide-art-director/README.md)**: 平面设计工作室型高审美汇报与插图技能。通过全局 MECE 信息归属矩阵、单一《设计简报》确认闸门、反模板 HTML+SVG 自由画布精绘、纯物理零溢出门禁、Contact Sheet 缩略图墙审稿、正式工程语态通读与第一人称口语逐字稿闭环，交付模式 A（混合可编辑 PPTX）、模式 B（全幅 2K 信息图画册）或模式 C（数字教材独立矢量插图）。
     *   **[textbook-svg](./skills/textbook-svg/README.md)**: 面向高校教材、课程讲义（SSOT Markdown）、深度研究报告与学术论文的 **三轨制（Tri-Track）** 配图引擎。内置 Track A 极简纯 SVG 概念图（四大母版 + 印刷安全门禁）、Track B 880px 黄金窄画布高密度“1+N 总分图组”（彻底解决复杂大图缩印后字号过小问题）与 **Track C 顶刊论文机理与架构矢量主图**（支持 DOM-to-Pure-SVG 纯矢量、原生数学公式、学术语义色板与 PDF 印刷字号门禁）。
     *   **[figures4papers](./skills/figures4papers/README.md)**: 顶会/顶刊（*Nature Machine Intelligence* / *ICML* / *NeurIPS* / *CVPR*）学术论文定量实验数据科研制图技能（基于 Python/Matplotlib，内置动态紧凑缩放、独立图例画板、黑白打印安全纹理与版心字号门禁）。
     *   **[typst](./skills/typst/README.md)**: 基于单一事实源 (SSOT) 哲学的学术教材与工业出版级 Typst/PDF 编译器。支持 A4 双面印刷装订排版、科技三线表与 Kroki 算力集成。
