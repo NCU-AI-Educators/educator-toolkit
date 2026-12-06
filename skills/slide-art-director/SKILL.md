@@ -48,7 +48,7 @@ description: >-
 
 ### Phase I：规划与提案（唯一用户确认闸门）
 
-合并产出《设计简报》（结构模板见 [design-brief-template.md](./references/design-brief-template.md)）后暂停等待用户拍板：
+合并产出《设计简报》（结构模板见 [design-brief-template.md](./references/design-brief-template.md)）后暂停等待用户审阅确认：
 1. **Step 1 编辑策划与信息减负**：通读源稿输出 MECE 信息归属矩阵，划定每页唯一核心结论、显式排除项、与前页衔接及下沉备注的细节，标注交付模式 `A/B/C`。
 2. **Step 2 确立视觉语汇契约**：确定画布与表面色、品牌主色/语义色、中英字体栈与数字 `tabular-nums` 等轻量 Token（**只定画风口音，不写共享卡片 CSS**）。
 3. **Step 3 逐页异构视觉创意提案**：写明每页的视觉隐喻、空间构图与矢量图元，列出整册构图序列确认相邻页零撞型。
@@ -77,7 +77,7 @@ description: >-
      1. **Contact Sheet 贴墙审稿**：第一时间用 `read_file` 打开 `<scratch_dir>/contact_sheet.png`，以设计总监视角一眼扫过整套幻灯片节奏——检查黑白留白对比、视觉多样性和相邻页差异；**若有任何一页退化为乏味的圆角白盒阵列，立即撕掉重画**。
      2. **全册纯文本人话通读**：`read_file` 通读 `<scratch_dir>/copy_audit.txt`，逐页默读排查是否存在截肢缩略词、词义歧义或非正式口语。
      3. **逐页高清大图纠偏**：`read_file` 查看每一张 2K PNG，对照 [visual-grammar-and-critique.md](./references/visual-grammar-and-critique.md) 清理线条穿字、图框重叠与行尾孤字，回改重渲直至全部 spotless。
-   - **5.3 打包与终验校验**：
+   - **5.3 打包、OOXML 标准化与终验校验**：
      ```bash
      python3 /Users/l.ylive.cn/.gemini/config/skills/slide-art-director/scripts/pack_pptx.py pack \
        --manifest <scratch_dir>/manifest.json \
@@ -85,9 +85,16 @@ description: >-
        --out <target_dir>/<deck>.pptx \
        --min-note-chars 180 \
        --strict-verbatim \
-       --audit-forbidden "内部代号,敏感词"
+       --audit-forbidden "内部代号,拍板,必决,待锁,收口,兜底,打通"
      ```
-     任意外部或模式 A 成品亦可用 `pack_pptx.py verify --pptx <path> --expected-slides <N> --strict-verbatim` 做独立终验。
+     `pack` 保存后会自动执行 OOXML 与微信/移动端预览兼容性标准化（准确写回 `docProps/app.xml` 幻灯片计数与 16:9 标识、移除矛盾 `screen4x3`、补齐 `notesMasterIdLst` 与 `grpSpPr/a:xfrm` 并生成真实封面 `thumbnail.jpeg`）；`verify` 同步对上述元数据完整度做强门禁拦截。任意外部、模式 A 或既有 PPTX 亦可运行：
+     ```bash
+     # 独立终验（校验尺寸、备注、嵌图畸变、OOXML 元数据与禁用词）
+     python3 /Users/l.ylive.cn/.gemini/config/skills/slide-art-director/scripts/pack_pptx.py verify --pptx <path> --expected-slides <N> --strict-verbatim
+
+     # 无损修复既有 PPTX 的 OOXML 元数据与微信/移动端预览兼容性（保留全部图片与备注）
+     python3 /Users/l.ylive.cn/.gemini/config/skills/slide-art-director/scripts/pack_pptx.py repair --pptx <path> --title "<演示标题>" --strict-verbatim
+     ```
 
 ---
 

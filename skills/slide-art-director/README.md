@@ -35,7 +35,7 @@
      - **会议口语与过度包装黑话**：禁止出现 `拍板` / `拍板要点`（改用 `审议确认` / `待确认方案`）、`收口`、`敲定`、`顺带修正`、`不飞红线`（改用 `禁飞场景`）、`双契约` / `跨界交互`（改用 `两项接口规范` / `接口对接`）、`全绿自检门禁` / `对账闸门`、`能力底座`、`刻度尺` 及泛滥的 `硬指标` / `硬保障` / `零 LLM` / `高鲁棒`；
    - 可按需配合 [purify_master_5layers.py](../lecture-n06-content-purifier/scripts/purify_master_5layers.py) 对导出的 `copy_audit.txt` 做交叉语态扫描。
 4. **内置 Contact Sheet 贴墙审稿**：`render_and_gate.py --contact-sheet` 自动将全册 PNG 拼接成高清缩略图墙（默认 4 列深底画板），先以设计总监视角俯瞰全册节奏、否决同质卡片页，再逐页看高清大图消除压线与孤字。
-5. **第一人称口语逐字稿闭环**：`pack_pptx.py` 内置连续逐字稿校验（`--strict-verbatim`），拦截 `1./2.` 与项目符号提纲，确保每页都能直接拿来现场脱稿汇报或配音。
+5. **第一人称口语逐字稿与 OOXML 兼容性闭环**：`pack_pptx.py` 内置连续逐字稿校验（`--strict-verbatim`）及 OOXML 元数据标准化（自动写准 `docProps/app.xml` 页数与 16:9 标识、补齐 `notesMasterIdLst` 与 `grpSpPr/a:xfrm`、生成真实封面缩略图，并在 `verify` 中强门禁拦截微信/移动端预览空白风险），确保成品在各类终端均可可靠预览与脱稿汇报。
 
 ---
 
@@ -60,7 +60,7 @@ skills/slide-art-director/
 │   └── hybrid-pptx-guide.md               # 模式 A 混合可编辑 PPTX 与模式 C 教材插图指南
 └── scripts/
     ├── render_and_gate.py                 # Playwright 2K 渲染、物理溢出门禁、清样与 Contact Sheet 生成
-    └── pack_pptx.py                       # PPTX 打包、纵横比畸变校验、逐字稿与禁用词终验
+    └── pack_pptx.py                       # PPTX 打包、OOXML 标准化修复 (repair)、逐字稿与兼容性终验
 ```
 
 ---
@@ -78,6 +78,7 @@ skills/slide-art-director/
 | `pack_pptx.py pack` | `--strict-verbatim --min-note-chars 180` | 校验并写入第一人称连续口语逐字稿，拦截提纲与列表体 |
 | `pack_pptx.py pack` | `--audit-forbidden "<关键词>"` | 扫描页面与逐字稿中的敏感词、内部代号或非公开人员信息 |
 | `pack_pptx.py` | `--max-aspect-distortion 0.03` | 校核嵌入图片的宽高比零畸变（默认阈值 `3%`） |
+| `pack_pptx.py repair` | `--pptx <path> --title "<标题>"` | 无损修复既有 PPTX 的 `app.xml` 页数、16:9 标识、缩略图与节点规范（保留原图与备注） |
 
 ### 环境检查（务必使用系统 `python3`）
 ```bash
@@ -108,7 +109,15 @@ python3 skills/slide-art-director/scripts/pack_pptx.py pack \
   --audit-forbidden "内部代号,敏感词"
 ```
 
-### 3. 任意 PPTX（含模式 A）独立终验
+### 3. 无损修复既有 PPTX 的微信/移动端预览兼容性
+```bash
+python3 skills/slide-art-director/scripts/pack_pptx.py repair \
+  --pptx output/汇报演示_正式版.pptx \
+  --title "项目技术方案汇报" \
+  --strict-verbatim
+```
+
+### 4. 任意 PPTX（含模式 A）独立终验
 ```bash
 python3 skills/slide-art-director/scripts/pack_pptx.py verify \
   --pptx output/汇报演示_正式版.pptx \
